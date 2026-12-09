@@ -3,17 +3,15 @@ name: Publish Release
 on:
   push:
     tags:
+      - '0.*'
+      - '1.*'
+      - 'v*'
       - 'nb*'
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release Tag (e.g. nb2.7)'
-        required: true
-        default: 'nb2.7'
-        type: string
       version:
-        description: 'App InformationalVersion (leave empty to read from csproj)'
-        required: false
+        description: 'Release version & tag (e.g. 0.68+91wt2.7)'
+        required: true
         default: '0.68+91wt2.7'
         type: string
       prerelease:
@@ -45,13 +43,9 @@ jobs:
       - name: Resolve tag and version
         shell: pwsh
         run: |
-          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
-          $ver = "${{ inputs.version }}".Trim()
-          if (-not $ver) {
-            [xml]$csproj = Get-Content "BetterGenshinImpact/BetterGenshinImpact.csproj" -Encoding UTF8
-            $ver = ($csproj.Project.PropertyGroup.InformationalVersion | Where-Object { $_ } | Select-Object -First 1)
-            if (-not $ver) { $ver = "0.68+91wt2.7" }
-          }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.version }}".Trim() }
+          if (-not $tag) { $tag = "0.68+91wt2.7" }
+          $ver = $tag.TrimStart('v', 'V')
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Release Tag: $tag, Version: $ver"
@@ -71,7 +65,7 @@ jobs:
             --nologo
 
       - name: Overlay optional assets-base.7z
-        if: ${{ inputs.use_assets_base != false }}
+        if: ${{ inputs.use_assets_base == true }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -104,15 +98,18 @@ jobs:
       - name: Pack 7z
         shell: pwsh
         run: |
-          $zipName = "BetterGI_${env:RELEASE_TAG}.7z"
+          $zipName = "BetterGI_v${env:APP_VERSION}.7z"
           7z a -t7z -mx=5 $zipName ".\publish_out\*"
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: BetterGI ${{ env.APP_VERSION }}
+          name: BetterGI v${{ env.APP_VERSION }}
           prerelease: ${{ inputs.prerelease || false }}
-          generate_release_notes: true
+          body: |
+            构建来源：[Actions #${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            源提交：`${{ github.sha }}`。附件与该构建原始产物一致。
           files: |
-            BetterGI_${{ env.RELEASE_TAG }}.7z
+            BetterGI_v${{ env.APP_VERSION }}.7z
