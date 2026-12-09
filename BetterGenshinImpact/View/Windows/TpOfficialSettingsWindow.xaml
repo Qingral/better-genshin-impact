@@ -1,0 +1,433 @@
+<ui:FluentWindow x:Class="BetterGenshinImpact.View.Windows.TpOfficialSettingsWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                 xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="标准引擎（莫版）传送设置"
+                 Width="780"
+                 Height="760"
+                 ExtendsContentIntoTitleBar="True"
+                 FontFamily="{DynamicResource TextThemeFontFamily}"
+                 WindowBackdropType="Auto"
+                 WindowStartupLocation="CenterOwner"
+                 x:Name="RootWindow"
+                 mc:Ignorable="d">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ui:TitleBar Grid.Row="0" Title="标准引擎（莫版）传送设置">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon Source="pack://application:,,,/Resources/Images/logo.png" />
+            </ui:TitleBar.Icon>
+        </ui:TitleBar>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="24,4,24,20">
+                <TextBlock Text="这里只设置莫版标准传送引擎的参数，与茶包引擎的参数完全独立保存。"
+                           TextWrapping="Wrap" FontSize="12"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                <TextBlock Text="「地图拖动使用相对鼠标移动」与「传送操作间隔倍率」只作用于本引擎，已从公共设置页移到这里。"
+                           TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                           Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+            <TextBlock Text="地图缩放与拖动" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,10" />
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="地图移动过程中缩放地图" TextWrapping="Wrap" />
+                        <TextBlock Text="建议开启，关闭后部分脚本可能出错" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding MapZoomEnabled, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="地图拖动使用相对鼠标移动" TextWrapping="Wrap" />
+                        <TextBlock Text="兼容性选项，关闭时使用绝对坐标移动，通常更稳定" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding MapDragUseRelativeMove, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="传送操作间隔倍率" TextWrapping="Wrap" />
+                        <TextBlock Text="传送卡顿时调大倍率，间隔越长越稳定" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding TeleportOperationDelayMultiplier, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="地图缩小最小距离（像素）" TextWrapping="Wrap" />
+                        <TextBlock Text="取值范围 600 及以上" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding MapZoomOutDistance, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="地图放大最大距离（像素）" TextWrapping="Wrap" />
+                        <TextBlock Text="取值范围 200 ~ 600" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding MapZoomInDistance, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="最大缩放等级" TextWrapping="Wrap" />
+                        <TextBlock Text="取值范围 1.0 ~ 6.0" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding MaxZoomLevel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="允许的移动误差" TextWrapping="Wrap" />
+                        <TextBlock Text="取值 50 ~ 500" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding Tolerance, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="移动最大次数" TextWrapping="Wrap" />
+                        <TextBlock Text="取值 10 ~ 500" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding MaxIterations, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="坐标像素比例因子" TextWrapping="Wrap" />
+                        <TextBlock Text="游戏坐标与缩放等级 1 时的像素比例" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding MapScaleFactor, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <TextBlock Text="七天神像与回血" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,6" />
+                <TextBlock Text="以下参数由标准引擎（莫版）独立保存，与茶包快速拖动引擎互不影响。留空表示沿用默认的七天神像点位。"
+                           TextWrapping="Wrap" FontSize="12" Margin="0,0,0,10"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="就近使用七天神像" TextWrapping="Wrap" />
+                        <TextBlock Text="开启后自动选择距离最近的七天神像，忽略下方指定的国家与区域" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding IsReviveInNearestStatueOfTheSeven, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="七天神像国家" TextWrapping="Wrap" />
+                        <TextBlock Text="选择回血时使用的七天神像所在国家" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center">
+                        <ComboBox ItemsSource="{Binding StatueCountryList, ElementName=RootWindow}"
+                                  SelectedItem="{Binding ReviveStatueOfTheSevenCountry, Mode=TwoWay}"
+                                  SelectionChanged="OnStatueCountryChanged" />
+                    </ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="七天神像区域" TextWrapping="Wrap" />
+                        <TextBlock Text="选择回血时使用的七天神像所在区域" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center">
+                        <ComboBox ItemsSource="{Binding StatueAreaList, ElementName=RootWindow}"
+                                  SelectedItem="{Binding ReviveStatueOfTheSevenArea, Mode=TwoWay}" />
+                    </ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="七天神像点位坐标" TextWrapping="Wrap" />
+                        <TextBlock Text="由所选国家与区域自动确定，仅供核对" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <TextBlock Text="X" VerticalAlignment="Center" FontSize="12" Margin="0,0,6,0"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                            <TextBox Text="{Binding ReviveStatueOfTheSevenPointX, Mode=OneWay}" IsReadOnly="True"
+                                     TextAlignment="Right" Width="80" Margin="0,0,12,0" />
+                            <TextBlock Text="Y" VerticalAlignment="Center" FontSize="12" Margin="0,0,6,0"
+                                       Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                            <TextBox Text="{Binding ReviveStatueOfTheSevenPointY, Mode=OneWay}" IsReadOnly="True"
+                                     TextAlignment="Right" Width="80" />
+                        </StackPanel>
+                    </ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="回血等待间隔（秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="取值范围 1.0 ~ 30.0，传送到七天神像后需等待多久完成回血" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding HpRestoreDuration, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged, ValidatesOnNotifyDataErrors=True}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Separator Margin="0,14,0,10" BorderThickness="0,1,0,0" />
+
+                <TextBlock Text="实验性传送" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,6" />
+                <TextBlock Text="莫版标准传送的可选增强路径：大地图拖动改用状态机识别与分步拖动，对复杂地图更稳，但速度较慢。开启后本引擎的所有传送都走该路径。"
+                           TextWrapping="Wrap" FontSize="12" Margin="0,0,0,10"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="启用实验性传送" TextWrapping="Wrap" />
+                        <TextBlock Text="关闭时使用莫版标准传送的默认实现" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding UseExperimentalTeleport, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+<StackPanel Visibility="{Binding IsExperimentalTeleportAdvancedSwitchVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="启用实验性传送高级参数" TextWrapping="Wrap" />
+                        <TextBlock Text="关闭时各项延时按默认基线乘以传送操作间隔倍率自动计算" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding UseExperimentalTeleportAdvancedParameters, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+</StackPanel>
+
+                <StackPanel Visibility="{Binding IsExperimentalTeleportAdvancedParametersVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="拖动距离修正倍率" TextWrapping="Wrap" />
+                        <TextBlock Text="实际拖动距离与理论距离的换算系数" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportDragDistanceCorrection, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="单步最大输入距离（像素）" TextWrapping="Wrap" />
+                        <TextBlock Text="单次拖动允许输入的最大像素距离" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportMaxSingleStepDistancePixels, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="拖动步进间隔（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="相邻两次拖动输入之间的间隔" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportDragStepIntervalMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="状态识别轮询间隔（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="实验传送状态机的识别轮询周期" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportStateRecognitionIntervalMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="轮询前等待（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="首次状态识别前的等待时间" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportStateRecognitionInitialDelayMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="状态切换等待上限（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="等待界面状态切换的最长时间" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportStateTransitionTimeoutMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="打开地图总超时（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="等待大地图打开的总超时" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportMapOpenTimeoutMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="补按打开地图键间隔（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="超时后重新按 M 键的间隔" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportMapOpenRepressIntervalMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="拖动开始延迟（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="按下左键后到开始拖动的等待" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportDragStartDelayMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="拖动松开延迟（毫秒）" TextWrapping="Wrap" />
+                        <TextBlock Text="拖动结束后到松开左键的等待" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><TextBox Text="{Binding ExperimentalTeleportDragReleaseDelayMilliseconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" /></ContentControl>
+                </Grid>
+
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="200" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="输出详细日志" TextWrapping="Wrap" />
+                        <TextBlock Text="在日志中记录实验传送的每一步状态" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ContentControl Grid.Column="1" VerticalAlignment="Center"><ui:ToggleSwitch IsChecked="{Binding ExperimentalTeleportDetailedLogs, Mode=TwoWay}" /></ContentControl>
+                </Grid>
+                </StackPanel>
+
+            </StackPanel>
+        </ScrollViewer>
+        <Border Grid.Row="2" Padding="20,14" BorderThickness="0,1,0,0"
+                BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                Background="{DynamicResource ApplicationBackgroundBrush}">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <ui:Button Content="恢复默认值" Margin="0,0,8,0" Click="ResetButton_Click" />
+                <ui:Button Content="关闭" Appearance="Primary" MinWidth="96" Click="CloseButton_Click" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</ui:FluentWindow>

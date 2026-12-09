@@ -1,0 +1,126 @@
+name: Publish Release
+
+on:
+  push:
+    tags:
+      - 'nb*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release Tag (e.g. nb2.7)'
+        required: true
+        default: 'nb2.7'
+        type: string
+      version:
+        description: 'App InformationalVersion (leave empty to read from csproj)'
+        required: false
+        default: '0.68+91wt2.7'
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+      use_assets_base:
+        description: 'Download assets-base.7z from assets-base release if present'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve tag and version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          $ver = "${{ inputs.version }}".Trim()
+          if (-not $ver) {
+            [xml]$csproj = Get-Content "BetterGenshinImpact/BetterGenshinImpact.csproj" -Encoding UTF8
+            $ver = ($csproj.Project.PropertyGroup.InformationalVersion | Where-Object { $_ } | Select-Object -First 1)
+            if (-not $ver) { $ver = "0.68+91wt2.7" }
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Release Tag: $tag, Version: $ver"
+
+      - name: Publish single-file x64
+        shell: pwsh
+        run: |
+          $outDir = "${{ github.workspace }}\publish_out\"
+          dotnet publish "BetterGenshinImpact/BetterGenshinImpact.csproj" `
+            -p:PublishProfile=FolderProfile `
+            -p:PublishDir="$outDir" `
+            -c Release `
+            -p:Platform=x64 `
+            -p:Deterministic=true `
+            -p:InformationalVersion="$env:APP_VERSION" `
+            -p:PathMap="${{ github.workspace }}\=/" `
+            --nologo
+
+      - name: Overlay optional assets-base.7z
+        if: ${{ inputs.use_assets_base != false }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force "assets_tmp" | Out-Null
+          try {
+            gh release download assets-base -p "assets-base.7z" -D "assets_tmp"
+            if (Test-Path "assets_tmp\assets-base.7z") {
+              7z x -y -o"publish_out" "assets_tmp\assets-base.7z"
+              Write-Host "Extracted assets-base.7z into publish_out."
+            }
+          } catch {
+            Write-Host "Notice: assets-base release or assets-base.7z not found, continuing with build output only."
+          }
+
+      - name: Clean runtime and sensitive artifacts
+        shell: pwsh
+        run: |
+          $removeTargets = @(
+            "publish_out\User\config.json",
+            "publish_out\log",
+            "publish_out\Cache",
+            "publish_out\WebView2Data"
+          )
+          foreach ($t in $removeTargets) {
+            if (Test-Path $t) { Remove-Item -Recurse -Force $t }
+          }
+          Get-ChildItem -Path "publish_out" -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+
+      - name: Pack 7z and generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $zipName = "BetterGI_${env:RELEASE_TAG}.7z"
+          7z a -t7z -mx=5 $zipName ".\publish_out\*"
+          $zipHash = (Get-FileHash $zipName -Algorithm SHA256).Hash
+          $exeHash = (Get-FileHash "publish_out\BetterGI.exe" -Algorithm SHA256).Hash
+          @(
+            "$zipHash  $zipName"
+            "$exeHash  BetterGI.exe"
+          ) | Set-Content -Path "SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: BetterGI ${{ env.APP_VERSION }} (${{ env.RELEASE_TAG }})
+          prerelease: ${{ inputs.prerelease || false }}
+          generate_release_notes: true
+          files: |
+            BetterGI_${{ env.RELEASE_TAG }}.7z
+            publish_out/BetterGI.exe
+            SHA256SUMS.txt
