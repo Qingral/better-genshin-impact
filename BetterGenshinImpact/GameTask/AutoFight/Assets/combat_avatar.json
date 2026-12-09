@@ -2433,6 +2433,7 @@
     "weapon": "10",
     "skillCD": 18,
     "burstCD": 15,
+    "elementalType": "Electro",
     "normalAttack": true,
     "alias": [
       "米提亚",
