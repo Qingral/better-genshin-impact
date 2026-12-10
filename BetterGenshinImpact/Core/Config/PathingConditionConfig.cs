@@ -25,7 +25,7 @@ public partial class PathingConditionConfig : ObservableObject
 
     // 视角识别置信度过低(<0.2)时是否回退到灰度极坐标算法(CameraOrientationFromGia)
     [ObservableProperty]
-    private bool _enableCameraOrientationGrayFallback = false;
+    private bool _enableCameraOrientationGrayFallback = true;
 
     // 模板匹配的局部定位遇到雪地、暴雪或沙暴时启用高通结构兜底
     [ObservableProperty]

@@ -41,7 +41,7 @@ public class CameraOrientation
         }
 
         var (angle, confidence) = mat.Channels() == 1 ? (0f, 0f) : _coV2.PredictRotationWithConfidence(bgr ?? mat);
-        bool enableGrayFallback = ConfigService.Config?.PathingConditionConfig.EnableCameraOrientationGrayFallback ?? false;
+        bool enableGrayFallback = ConfigService.Config?.PathingConditionConfig.EnableCameraOrientationGrayFallback ?? true;
         if (enableGrayFallback && confidence < 0.2f)
         {
             Debug.WriteLine($"置信度过低, {confidence}<0.2, 不可靠视角 {angle}");
