@@ -997,56 +997,106 @@ public class AutoFightTask : ISoloTask
             }
 
             if (!finishDetectConfig.RotateFindEnemyEnabled)await Delay(delayTime, ct);
-            
-            // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
-            Logger.LogInformation("打开编队界面检查战斗是否结束");
-            // 最终方案确认战斗结束
-            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
             if (finishDetectConfig.PaimonEndCheckEnabled)
             {
-                // 派蒙辅助检测：按L后等待PaimonEndCheckDelayMs，检测左上角派蒙头像是否可见
-                await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
-                using var paimonRa = CaptureToRectArea();
-                // 复用 Bv 的派蒙头像检测：左上四分之一 ROI 内模板匹配 PaimonMenu（派蒙头像），
-                // 命中即视为派蒙可见 → 按L未生效、编队界面未打开、战斗未结束
-                var paimonVisible = Bv.IsInMainUi(paimonRa);
-                if (paimonVisible)
+                using var preRa = CaptureToRectArea();
+                if (!IsPaimonPixelVisible(preRa.SrcMat))
                 {
-                    // 派蒙头像可见 → 编队界面未打开（按L未生效），战斗未结束，按X取消后提前跳出战斗结束检查
-                    Logger.LogInformation("派蒙头像可见，提前跳出战斗结束检查");
-                    // 按X取消编队界面（走统一按键配置，默认X，支持用户改键）
-                    InputHub.Foreground.SimulateAction(GIActions.Drop);
                     return false;
                 }
 
-                // 派蒙头像已消失 → 战斗可能结束，等待剩余时间后检查黄条
-                await Delay(Math.Max(0, detectDelayTime - finishDetectConfig.PaimonEndCheckDelayMs), ct);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    if (attempt == 1)
+                    {
+                        using var preRa2 = CaptureToRectArea();
+                        if (!IsPaimonPixelVisible(preRa2.SrcMat))
+                        {
+                            return false;
+                        }
+                    }
+
+                    Logger.LogInformation("打开编队界面检查战斗是否结束");
+                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                    await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
+
+                    using var paimonRa = CaptureToRectArea();
+                    InputHub.Foreground.SimulateAction(GIActions.Drop);
+
+                    if (IsPaimonPixelVisible(paimonRa.SrcMat))
+                    {
+                        Logger.LogInformation("派蒙模式：派蒙可见，未识别到战斗结束");
+                        break;
+                    }
+
+                    using var popupCheck = CaptureToRectArea();
+                    using var reviveConfirmRa = popupCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", popupCheck));
+                    if (reviveConfirmRa.IsExist())
+                    {
+                        Logger.LogInformation("派蒙模式：检测到复活弹窗，主动处理");
+                        await Delay(100, ct);
+                        reviveConfirmRa.Click();
+                        await Delay(300, ct);
+
+                        using var popupCheck2 = CaptureToRectArea();
+                        if (Bv.ClickCancelButton(popupCheck2))
+                        {
+                            Logger.LogInformation("派蒙模式：复活药可能在CD，点击取消关闭弹窗");
+                            await Delay(200, ct);
+                        }
+                        return false;
+                    }
+
+                    if (attempt == 0)
+                    {
+                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                        Logger.LogInformation("派蒙模式：首次检测到派蒙消失，200ms后二次复查");
+                        await Delay(200, ct);
+                        continue;
+                    }
+
+                    using var finalCheck = CaptureToRectArea();
+                    using var confirmRa = finalCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", finalCheck));
+                    if (confirmRa.IsExist())
+                    {
+                        Logger.LogInformation("派蒙模式：识别到确认界面，可能是误判，继续战斗");
+                        return false;
+                    }
+
+                    Logger.LogInformation("派蒙模式：识别到战斗结束");
+                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                    return true;
+                }
             }
             else
             {
-                await Delay(detectDelayTime, ct);
-            }
-
-            using var ra = CaptureToRectArea();
-            //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
-            // 只提取橙色
-            
-            var b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
-            var whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
-            InputHub.Foreground.SimulateAction(GIActions.Drop);
-            if (IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
-                IsYellow(b3.Item2, b3.Item1, b3.Item0))
-            {
-                Logger.LogInformation("识别到战斗结束");
-                //取消正在进行的换队
+                // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
+                Logger.LogInformation("打开编队界面检查战斗是否结束");
+                // 最终方案确认战斗结束
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                return true;
-            }
+                await Delay(detectDelayTime, ct);
 
-            // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
-            // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
-            Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+                using var ra = CaptureToRectArea();
+                //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
+                // 只提取橙色
+
+                var b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
+                var whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
+                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                if (IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
+                    IsYellow(b3.Item2, b3.Item1, b3.Item0))
+                {
+                    Logger.LogInformation("识别到战斗结束");
+                    //取消正在进行的换队
+                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                    return true;
+                }
+
+                // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
+                // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+                Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+            }
 
             if (finishDetectConfig.RotateFindEnemyEnabled)
             {
@@ -1060,6 +1110,19 @@ public class AutoFightTask : ISoloTask
             _lastFightFlagTime = DateTime.Now;
             return false;
         }
+    }
+
+    private static bool IsPaimonPixelVisible(Mat srcMat)
+    {
+        if (srcMat.Rows <= 32 || srcMat.Cols <= 67)
+        {
+            return false;
+        }
+
+        var pixel = srcMat.At<Vec3b>(32, 67);
+        return Math.Abs(pixel[0] - 143) <= 10
+               && Math.Abs(pixel[1] - 196) <= 10
+               && Math.Abs(pixel[2] - 233) <= 10;
     }
 
     static bool IsYellow(int r, int g, int b)
