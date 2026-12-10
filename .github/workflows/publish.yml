@@ -24,6 +24,11 @@ on:
         required: false
         default: false
         type: boolean
+      release_notes:
+        description: 'Optional custom release notes prepended to the release body'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
@@ -101,15 +106,29 @@ jobs:
           $zipName = "BetterGI_v${env:APP_VERSION}.7z"
           7z a -t7z -mx=5 $zipName ".\publish_out\*"
 
+      - name: Build release body
+        shell: pwsh
+        run: |
+          $notes = "${{ inputs.release_notes }}".Trim()
+          $meta = @"
+          构建来源：[Actions #${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+          源提交：`${{ github.sha }}`。附件与该构建原始产物一致。
+          "@
+          if ($notes) {
+            $body = "$notes`n`n---`n`n$meta"
+          } else {
+            $body = $meta
+          }
+          $body | Set-Content -Path "release_body.md" -Encoding UTF8
+
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: BetterGI v${{ env.APP_VERSION }}
           prerelease: ${{ inputs.prerelease || false }}
-          body: |
-            构建来源：[Actions #${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-
-            源提交：`${{ github.sha }}`。附件与该构建原始产物一致。
+          generate_release_notes: true
+          body_path: release_body.md
           files: |
             BetterGI_v${{ env.APP_VERSION }}.7z
