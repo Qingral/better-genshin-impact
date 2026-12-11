@@ -53,9 +53,9 @@
 		<PackageReference Include="AvalonEdit" Version="6.3.1.120" />
 
 		<PackageReference Include="BetterGI.VCRuntime" Version="14.44.35208" />
-		<PackageReference Include="BetterGI.Assets.Map" Version="1.0.25" />
-        <PackageReference Include="BetterGI.Assets.Model" Version="1.0.39" />
-		<PackageReference Include="BetterGI.Assets.Other" Version="1.0.28" />
+		<PackageReference Include="BetterGI.Assets.Map" Version="1.0.28" />
+        <PackageReference Include="BetterGI.Assets.Model" Version="1.0.41" />
+		<PackageReference Include="BetterGI.Assets.Other" Version="1.0.33" />
 
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" />
 		<PackageReference Include="Clipper2" Version="2.0.0" />
@@ -318,7 +318,7 @@
 		NcnnOcrBackend 与 NcnnAvailability 都按“<模型目录>\Ncnn”拼路径。
 	-->
 	<ItemGroup>
-		<Content Include="..\..\..\..\ncnn-assets\Assets\Model\**\Ncnn\*.*">
+		<Content Include="..\ncnn-assets\Assets\Model\**\Ncnn\*.*">
 			<Link>Assets\Model\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -334,7 +334,7 @@
 		map-editor-assets 目录，用 Content + Link 还原到 Assets\Map\Editor\ 层级。
 	-->
 	<ItemGroup>
-		<Content Include="..\..\..\..\map-editor-assets\Assets\Map\Editor\**\*.*">
+		<Content Include="..\map-editor-assets\Assets\Map\Editor\**\*.*">
 			<Link>Assets\Map\Editor\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
@@ -350,7 +350,7 @@
 		因此页面放在解决方案外的 script-repo-assets 目录，用 Content + Link 还原到 Assets\Web\ScriptRepo\ 层级。
 	-->
 	<ItemGroup>
-		<Content Include="..\..\..\..\script-repo-assets\Assets\Web\ScriptRepo\**\*.*">
+		<Content Include="..\script-repo-assets\Assets\Web\ScriptRepo\**\*.*">
 			<Link>Assets\Web\ScriptRepo\%(RecursiveDir)%(Filename)%(Extension)</Link>
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

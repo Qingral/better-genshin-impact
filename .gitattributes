@@ -2,3 +2,8 @@
 # Set default behavior to automatically normalize line endings.
 ###############################################################################
 * text=auto
+
+# 随包发布的二进制/页面资产，禁止换行符转换
+ncnn-assets/** -text
+map-editor-assets/** -text
+script-repo-assets/** -text

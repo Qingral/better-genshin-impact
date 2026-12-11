@@ -10,22 +10,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version & tag (e.g. 0.68+91wt2.7)'
+        description: '发布版本与 Tag（如 0.68+91wt2.7）'
         required: true
         default: '0.68+91wt2.7'
         type: string
       prerelease:
-        description: 'Mark as prerelease'
+        description: '标记为预发布'
         required: false
         default: false
         type: boolean
       use_assets_base:
-        description: 'Download assets-base.7z from assets-base release if present'
+        description: '合入 assets-base Release 中的 assets-base.7z（如存在）'
         required: false
         default: false
         type: boolean
       release_notes:
-        description: 'Optional custom release notes prepended to the release body'
+        description: '更新说明（中文，可空，显示在 Release 正文顶部）'
         required: false
         default: ''
         type: string
@@ -100,6 +100,24 @@ jobs:
           }
           Get-ChildItem -Path "publish_out" -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
+      - name: 验证随包资产完整性
+        shell: pwsh
+        run: |
+          $required = @(
+            "publish_out\BetterGI.exe",
+            "publish_out\ncnn_shim.dll",
+            "publish_out\Assets\Model\PaddleOCR\Ncnn\det_dyn.param",
+            "publish_out\Assets\Model\PaddleOCR\Ncnn\rec_dyn.bin",
+            "publish_out\Assets\Model\World\Ncnn\bgi_world.bin",
+            "publish_out\Assets\Map\Editor\index.html",
+            "publish_out\Assets\Web\ScriptRepo\index.html",
+            "publish_out\Assets\Map\SeaOfBygoneEras"
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing) { throw "缺少关键资产：`n$($missing -join "`n")" }
+          $count = (Get-ChildItem publish_out -Recurse -File).Count
+          Write-Host "资产检查通过，共 $count 个文件"
+
       - name: Pack 7z
         shell: pwsh
         run: |
@@ -128,7 +146,7 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: BetterGI v${{ env.APP_VERSION }}
           prerelease: ${{ inputs.prerelease || false }}
-          generate_release_notes: true
+          generate_release_notes: false
           body_path: release_body.md
           files: |
             BetterGI_v${{ env.APP_VERSION }}.7z
