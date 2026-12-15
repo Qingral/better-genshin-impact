@@ -28,12 +28,6 @@ public partial class GenshinStartConfig : ObservableObject
     private string _genshinStartArgs = "";
 
     /// <summary>
-    ///     使用启动参数指定分辨率、显示模式启动后，把游戏写入注册表的显示设置还原为启动前的值
-    /// </summary>
-    [ObservableProperty]
-    private bool _restoreDisplaySettingsAfterLaunch = true;
-
-    /// <summary>
     ///     原神安装路径
     /// </summary>
     [ObservableProperty]
@@ -55,8 +49,7 @@ public partial class GenshinStartConfig : ObservableObject
     private bool _startGameWithCmd = false;
 
     /// <summary>
-    ///     启动前自动关闭原神 HDR：
-    ///     关闭游戏内 HDR 注册表设置；由 BetterGI 启动游戏时，还会临时关闭 Windows 对游戏的“自动 HDR”，游戏退出后恢复
+    ///     启动前自动关闭原神 HDR（删除原神 HDR 对应注册表键）
     /// </summary>
     [ObservableProperty]
     private bool _autoDisableGenshinHdrEnabled = true;

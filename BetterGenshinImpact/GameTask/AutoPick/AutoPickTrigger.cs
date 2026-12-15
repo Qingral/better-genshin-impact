@@ -67,6 +67,8 @@ public partial class AutoPickTrigger : ITaskTrigger
 
     private RecognitionObject _pickRo = null!;
 
+    private readonly MojangPickLoop _mojangPickLoop = new();
+
     /// <summary>
     /// 脚本传入的外部配置，只在本次启用期间有效
     /// </summary>
@@ -159,6 +161,9 @@ public partial class AutoPickTrigger : ITaskTrigger
         _whitelistModeFinalPickList = whitelistModeFinalPickList;
         _whitelistModeDoNotPickList = whitelistModeDoNotPickList;
         _whitelistFuzzyMatcher = whitelistFuzzyMatcher;
+
+        // 莫版拾取黑名单独立加载
+        _mojangPickLoop.InitFilter();
     }
 
     /// <summary>
@@ -298,6 +303,12 @@ public partial class AutoPickTrigger : ITaskTrigger
 
         var speedTimer = new SpeedTimer();
 
+        if (TaskContext.Instance().Config.AutoPickConfig.MojangMatchEnabled)
+        {
+            // 满背包检测独立于 F 键，内部节流执行
+            _mojangPickLoop.CheckBagFull(content);
+        }
+
         using var foundRectArea = content.CaptureRectArea.Find(_pickRo);
 
         if (foundRectArea.IsEmpty())
@@ -317,14 +328,27 @@ public partial class AutoPickTrigger : ITaskTrigger
 
         if (_externalConfig is { ForceInteraction: true })
         {
-            LogPick(content, "直接拾取");
-            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+            PressPickKeyOrLog(content, "直接拾取", speedTimer);
             return;
         }
 
         var scale = TaskContext.Instance().SystemInfo.AssetScale;
         var config = TaskContext.Instance().Config.AutoPickConfig;
         EnsureLists(config);
+
+        if (config.MojangMatchEnabled)
+        {
+            try
+            {
+                _mojangPickLoop.Tick(content, foundRectArea, _autoPickAssets, scale);
+            }
+            catch (Exception e)
+            {
+                _logger.LogError(e, "莫版匹配异常");
+            }
+
+            return;
+        }
 
         // 存在 L 键位是千星奇遇，无需拾取
         using var lKeyRa = content.CaptureRectArea.Find(RecognitionAssets.Get("AutoPick", "L", content.CaptureRectArea));
@@ -470,15 +494,21 @@ public partial class AutoPickTrigger : ITaskTrigger
             {
                 if (_whitelistModeFinalPickList.Contains(text))
                 {
-                    LogPick(content, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                    PressPickKeyOrLog(content, text, speedTimer);
                 }
                 else if (_whitelistFuzzyMatcher.TryMatch(text, out var fuzzyRule)
                          && !_whitelistModeDoNotPickList.Contains(text))
                 {
                     // 精确未命中时才尝试模糊匹配；OCR 原文命中不拾取列表时以用户排除为准
-                    LogFuzzyPick(content, fuzzyRule, text);
-                    InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                    if (config.TestModeEnabled)
+                    {
+                        _logger.LogInformation("测试自动拾取（模糊匹配 {OcrText}）：{Text}，各环节耗时 {Summary}", text, fuzzyRule.Text, speedTimer.ToSummary());
+                    }
+                    else
+                    {
+                        LogFuzzyPick(content, fuzzyRule, text);
+                        InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                    }
                 }
 
                 return;
@@ -486,8 +516,7 @@ public partial class AutoPickTrigger : ITaskTrigger
 
             if (config.BlacklistModePickEnabled && _whiteList.Contains(text))
             {
-                LogPick(content, text);
-                InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+                PressPickKeyOrLog(content, text, speedTimer);
                 return;
             }
 
@@ -514,11 +543,22 @@ public partial class AutoPickTrigger : ITaskTrigger
 
             speedTimer.Record("黑名单判断");
 
-            LogPick(content, text);
-            InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
+            PressPickKeyOrLog(content, text, speedTimer);
         }
 
         speedTimer.DebugPrint();
+    }
+
+    private void PressPickKeyOrLog(CaptureContent content, string text, SpeedTimer speedTimer)
+    {
+        if (TaskContext.Instance().Config.AutoPickConfig.TestModeEnabled)
+        {
+            _logger.LogInformation("测试自动拾取：{Text}，各环节耗时 {Summary}", text, speedTimer.ToSummary());
+            return;
+        }
+
+        LogPick(content, text);
+        InputHub.Foreground.Keyboard.KeyPress(_autoPickAssets.PickVk);
     }
 
     private bool DoNotPick(string text)
@@ -628,7 +668,7 @@ public partial class AutoPickTrigger : ITaskTrigger
         if (ShouldLogPick(content, rule.Text))
         {
             _logger.LogInformation("交互或拾取：{Text}", rule.Text);
-            _logger.LogInformation("模糊匹配成功，OCR 识别为 {OcrText}）",ocrText);
+            _logger.LogInformation("模糊匹配成功，OCR 识别为 {OcrText}）", ocrText);
         }
     }
 

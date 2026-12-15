@@ -47,6 +47,7 @@ public class WaypointForTrack : Waypoint
         MoveMode = waypoint.MoveMode;
         Action = waypoint.Action;
         ActionParams = waypoint.ActionParams;
+        PickupTargetCount = waypoint.PickupTargetCount;
         GameX = waypoint.X;
         GameY = waypoint.Y;
         MapName = mapName;

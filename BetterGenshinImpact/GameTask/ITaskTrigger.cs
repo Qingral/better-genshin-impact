@@ -1,4 +1,4 @@
-using BetterGenshinImpact.GameTask.Common.BgiVision;
+﻿using BetterGenshinImpact.GameTask.Common.BgiVision;
 
 namespace BetterGenshinImpact.GameTask;
 

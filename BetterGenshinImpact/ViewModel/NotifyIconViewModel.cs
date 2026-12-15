@@ -56,7 +56,7 @@ public partial class NotifyIconViewModel : ObservableObject
     [RelayCommand]
     public void Exit()
     {
-        if (_childSessionService.HasActiveOwnedChildSession())
+        if (_childSessionService.HasActiveChildSession())
         {
             ThemedMessageBox.Warning(
                 "桌面分身仍在运行，请先关闭桌面分身，再退出 BetterGI。",

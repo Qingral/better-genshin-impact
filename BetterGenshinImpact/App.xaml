@@ -31,6 +31,7 @@
             <bgivc:BooleanToVisibilityRevertConverter x:Key="BooleanToVisibilityRevertConverter" />
             <bgivc:BooleanToEnableTextConverter x:Key="BooleanToEnableTextConverter" />
             <bgivc:InverseBooleanConverter x:Key="InverseBooleanConverter" />
+            <bgivc:BooleanMatchConverter x:Key="BooleanMatchConverter" />
             <bgivc:NotNullConverter x:Key="NotNullConverter" />
             <bgivc:EnumToKVPConverter x:Key="EnumToKVPConverter" />
             <bgivc:CultureInfoNameToKVPConverter x:Key="CultureInfoNameToKVPConverter" />

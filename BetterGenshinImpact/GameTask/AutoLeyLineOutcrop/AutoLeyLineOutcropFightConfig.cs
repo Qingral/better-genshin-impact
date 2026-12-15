@@ -19,6 +19,8 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
     /// </summary>
     [ObservableProperty] private bool _fightFinishDetectEnabled = true;
 
+    [ObservableProperty] private bool _autoUnfreezeEnabled = true;
+
     /// <summary>
     /// 根据技能CD优化出招人员。
     /// </summary>
@@ -27,6 +29,10 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
     [Serializable]
     public partial class FightFinishDetectConfig : ObservableObject
     {
+        [ObservableProperty] private bool _asyncFightEndDetectEnabled = true;
+        [ObservableProperty] private int _asyncDetectIntervalMs = 60;
+        [ObservableProperty] private int _asyncDetectDelayMs = 40;
+        [ObservableProperty] private int _waveRecheckMs = 500;
         [ObservableProperty] private bool _fastCheckEnabled = false;
         [ObservableProperty] private bool _rotateFindEnemyEnabled = false;
         [ObservableProperty] private string _fastCheckParams = "";
@@ -38,6 +44,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         [ObservableProperty] private bool _checkBeforeBurst = false;
         [ObservableProperty] private bool _skipFightEndCheckWhenEnemyVisible = false;
         [ObservableProperty] private double _blockCheckBeforeBattleSeconds = 0;
+        [ObservableProperty] private double _asyncBlockCheckBeforeBattleSeconds = 0;
         [ObservableProperty] private bool _paimonEndCheckEnabled = false;
         [ObservableProperty] private double _paimonEndCheckDelay = 0.1;
     }
@@ -60,6 +67,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         StrategyName = source.StrategyName;
         TeamNames = source.TeamNames;
         FightFinishDetectEnabled = source.FightFinishDetectEnabled;
+        AutoUnfreezeEnabled = source.AutoUnfreezeEnabled;
         ActionSchedulerByCd = source.ActionSchedulerByCd;
         GuardianAvatar = source.GuardianAvatar;
         GuardianCombatSkip = source.GuardianCombatSkip;
@@ -80,7 +88,12 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         FinishDetectConfig.IsFirstCheck = source.FinishDetectConfig.IsFirstCheck;
         FinishDetectConfig.CheckBeforeBurst = source.FinishDetectConfig.CheckBeforeBurst;
         FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible = source.FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible;
+        FinishDetectConfig.AsyncFightEndDetectEnabled = source.FinishDetectConfig.AsyncFightEndDetectEnabled;
+        FinishDetectConfig.AsyncDetectIntervalMs = source.FinishDetectConfig.AsyncDetectIntervalMs;
+        FinishDetectConfig.AsyncDetectDelayMs = source.FinishDetectConfig.AsyncDetectDelayMs;
+        FinishDetectConfig.WaveRecheckMs = source.FinishDetectConfig.WaveRecheckMs;
         FinishDetectConfig.BlockCheckBeforeBattleSeconds = source.FinishDetectConfig.BlockCheckBeforeBattleSeconds;
+        FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds = source.FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds;
         FinishDetectConfig.PaimonEndCheckEnabled = source.FinishDetectConfig.PaimonEndCheckEnabled;
         FinishDetectConfig.PaimonEndCheckDelay = source.FinishDetectConfig.PaimonEndCheckDelay;
     }
@@ -92,6 +105,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
             StrategyName = StrategyName,
             TeamNames = TeamNames,
             FightFinishDetectEnabled = FightFinishDetectEnabled,
+            AutoUnfreezeEnabled = AutoUnfreezeEnabled,
             ActionSchedulerByCd = ActionSchedulerByCd,
             GuardianAvatar = GuardianAvatar,
             GuardianCombatSkip = GuardianCombatSkip,
@@ -122,7 +136,12 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
             IsFirstCheck = FinishDetectConfig.IsFirstCheck,
             CheckBeforeBurst = FinishDetectConfig.CheckBeforeBurst,
             SkipFightEndCheckWhenEnemyVisible = FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible,
+            AsyncFightEndDetectEnabled = FinishDetectConfig.AsyncFightEndDetectEnabled,
+            AsyncDetectIntervalMs = FinishDetectConfig.AsyncDetectIntervalMs,
+            AsyncDetectDelayMs = FinishDetectConfig.AsyncDetectDelayMs,
+            WaveRecheckMs = FinishDetectConfig.WaveRecheckMs,
             BlockCheckBeforeBattleSeconds = FinishDetectConfig.BlockCheckBeforeBattleSeconds,
+            AsyncBlockCheckBeforeBattleSeconds = FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds,
             PaimonEndCheckEnabled = FinishDetectConfig.PaimonEndCheckEnabled,
             PaimonEndCheckDelay = FinishDetectConfig.PaimonEndCheckDelay
         };

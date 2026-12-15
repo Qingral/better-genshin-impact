@@ -88,6 +88,13 @@ public partial class HardwareAccelerationConfig : ObservableObject
     [ObservableProperty]
     private bool _cpuOcr = true;
 
+    /// <summary>
+    ///     ncnn 后端的独立配置（后端意图、用途开关、计算模式与三套调优）。
+    ///     结构校验与整体重置均不波及该子对象：ONNX 侧配置损坏或回退时 ncnn 参数保持不变。
+    /// </summary>
+    [ObservableProperty]
+    private NcnnConfig _ncnn = new();
+
     #region 已移除参数的源注释（不读取、不保存，也不参与新推理设置）
     // 强制指定gpu设备,默认为0(使用默认设备)
     // 附加path，用;分割。默认为空。

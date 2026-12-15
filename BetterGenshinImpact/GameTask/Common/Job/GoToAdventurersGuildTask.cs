@@ -12,7 +12,7 @@ using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
-using BetterGenshinImpact.GameTask.I18n;
+using Microsoft.Extensions.Localization;
 using BetterGenshinImpact.Helpers;
 using System.Globalization;
 
@@ -32,9 +32,11 @@ public class GoToAdventurersGuildTask
 
     public GoToAdventurersGuildTask()
     {
-        this.dailyLocalizedString = GameTextService.Instance.Get(GameTextKeys.Guild.Daily);
-        this.catherineLocalizedString = GameTextService.Instance.Get(GameTextKeys.Guild.Katheryne);
-        this.expeditionLocalizedString = GameTextService.Instance.Get(GameTextKeys.Guild.Expedition);
+        IStringLocalizer<GoToAdventurersGuildTask> stringLocalizer = App.GetService<IStringLocalizer<GoToAdventurersGuildTask>>() ?? throw new NullReferenceException();
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        this.dailyLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "每日");
+        this.catherineLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "凯瑟琳");
+        this.expeditionLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "探索");
     }
 
     public async Task Start(string country, CancellationToken ct, string? dailyRewardPartyName = null ,bool onlyDoOnce = false)

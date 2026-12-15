@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
+using BetterGenshinImpact.Core.Script.Settings;
 using BetterGenshinImpact.Core.Script.Utils;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
@@ -16,9 +17,12 @@ using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.View.Windows.Editable;
 using BetterGenshinImpact.ViewModel.Pages.View;
 using BetterGenshinImpact.ViewModel.Windows.Editable;
+using BetterGenshinImpact.ViewModel.Message;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Messaging;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -54,6 +58,8 @@ public partial class ScriptControlViewModel : ViewModel
 
     private readonly IScriptService _scriptService;
 
+    private readonly IServiceProvider _serviceProvider;
+
     /// <summary>
     /// 配置组配置
     /// </summary>
@@ -75,11 +81,23 @@ public partial class ScriptControlViewModel : ViewModel
         ReadScriptGroup();
     }
 
-    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService)
+    public ScriptControlViewModel(ISnackbarService snackbarService, IScriptService scriptService,
+        IServiceProvider serviceProvider)
     {
         _snackbarService = snackbarService;
         _scriptService = scriptService;
+        _serviceProvider = serviceProvider;
         ScriptGroups.CollectionChanged += ScriptGroupsCollectionChanged;
+        WeakReferenceMessenger.Default.Register<RefreshDataMessage>(this, (r, m) => ReadScriptGroup());
+    }
+
+    [RelayCommand]
+    private void OpenConfigGroupPresets()
+    {
+        var window = _serviceProvider.GetRequiredService<ConfigGroupPresetWindow>();
+        window.Owner = Application.Current.MainWindow;
+        WindowHelper.CenterOnVisibleOwner(window);
+        window.ShowDialog();
     }
 
     [RelayCommand]
@@ -1646,6 +1664,23 @@ public partial class ScriptControlViewModel : ViewModel
 
         if (item.Type == "Javascript")
         {
+            // 声明了 HTML 设置页时优先打开；打不开时提示原因，脚本还提供了 settings_ui 则改用基础表单
+            if (!string.IsNullOrWhiteSpace(item.Project.Manifest.SettingsHtml))
+            {
+                if (OpenJsScriptHtmlSettings(item, item.Project) is not { } reason)
+                {
+                    return;
+                }
+
+                if (string.IsNullOrWhiteSpace(item.Project.Manifest.SettingsUi))
+                {
+                    Toast.Warning("无法打开脚本设置页面：" + reason);
+                    return;
+                }
+
+                Toast.Warning($"无法打开脚本设置页面：{reason}，已改用基础设置表单");
+            }
+
             if (item.JsScriptSettingsObject == null)
             {
                 item.JsScriptSettingsObject = new ExpandoObject();
@@ -1679,6 +1714,35 @@ public partial class ScriptControlViewModel : ViewModel
         {
             Toast.Warning("只有JS脚本才有自定义配置");
         }
+    }
+
+    /// <summary>
+    /// 打开脚本作者实现的 HTML 设置页；页面每次保存都立即替换设置值并写入所属配置组文件。
+    /// </summary>
+    /// <param name="item">配置组中的 JS 脚本。</param>
+    /// <param name="project">脚本项目。</param>
+    /// <returns>无法打开时的原因；正常打开并关闭后为 null。</returns>
+    private string? OpenJsScriptHtmlSettings(ScriptGroupProject item, ScriptProject project)
+    {
+        ScriptSettingsHtmlPage page;
+        try
+        {
+            page = ScriptSettingsHtmlPage.Resolve(project.ProjectPath, project.Manifest);
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+
+        return JsScriptHtmlSettingsWindow.Show(new ScriptSettingsEditRequest(page, "scheduler", false,
+            () => ScriptSettingsJson.FromExpando(item.JsScriptSettingsObject),
+            settings =>
+            {
+                // 写入失败时异常交给页面显示，不只弹出提示
+                var group = item.GroupInfo ?? throw new InvalidOperationException("找不到脚本所在的配置组，无法保存。");
+                item.JsScriptSettingsObject = ScriptSettingsJson.ToExpando(settings);
+                SaveScriptGroupFile(group);
+            }), Application.Current.MainWindow);
     }
 
     [RelayCommand]
@@ -1836,17 +1900,25 @@ public partial class ScriptControlViewModel : ViewModel
     }
 
 
+    /// <summary>
+    /// 把配置组写入文件，失败时抛出异常。
+    /// </summary>
+    private void SaveScriptGroupFile(ScriptGroup scriptGroup)
+    {
+        if (!Directory.Exists(ScriptGroupPath))
+        {
+            Directory.CreateDirectory(ScriptGroupPath);
+        }
+
+        var file = Path.Combine(ScriptGroupPath, $"{scriptGroup.Name}.json");
+        scriptGroup.WriteToFileAtomically(file);
+    }
+
     private void WriteScriptGroup(ScriptGroup scriptGroup)
     {
         try
         {
-            if (!Directory.Exists(ScriptGroupPath))
-            {
-                Directory.CreateDirectory(ScriptGroupPath);
-            }
-
-            var file = Path.Combine(ScriptGroupPath, $"{scriptGroup.Name}.json");
-            scriptGroup.WriteToFileAtomically(file);
+            SaveScriptGroupFile(scriptGroup);
         }
         catch (Exception e)
         {
@@ -1981,6 +2053,13 @@ public partial class ScriptControlViewModel : ViewModel
             return;
         }
 
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("配置组未启动，当前已有任务在运行");
+            return;
+        }
+
         RunnerContext.Instance.Reset();
 
         TaskProgress taskProgress = new()
@@ -2012,7 +2091,7 @@ public partial class ScriptControlViewModel : ViewModel
         var dialogWindow = new FluentWindow
         {
             Title = "配置组设置",
-            Content = new ScriptGroupConfigView(new ScriptGroupConfigViewModel(TaskContext.Instance().Config, SelectedScriptGroup.Config)),
+            Content = new ScriptGroupConfigView(new ScriptGroupConfigViewModel(TaskContext.Instance().Config, SelectedScriptGroup.Config, SelectedScriptGroup)),
             Width = 800,
             Height = 600,
             MinWidth = 800,
@@ -2436,6 +2515,13 @@ public partial class ScriptControlViewModel : ViewModel
 
     public async Task StartGroups(List<ScriptGroup> scriptGroups, TaskProgress? taskProgress = null, bool loop = false)
     {
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null)
+        {
+            _logger.LogWarning("连续配置组未启动，当前已有任务在运行");
+            return;
+        }
+
         _logger.LogInformation("开始连续执行选中配置组:{Names}", string.Join(",", scriptGroups.Select(x => x.Name)));
         try
         {
@@ -2451,40 +2537,45 @@ public partial class ScriptControlViewModel : ViewModel
             }
 
             RunnerContext.Instance.taskProgress = taskProgress;
-            var sg = GetNextScriptGroups(scriptGroups);
-            foreach (var scriptGroup in sg)
+            do
             {
-                if (taskProgress.Next != null)
+                foreach (var scriptGroup in GetNextScriptGroups(scriptGroups))
                 {
-                    if (scriptGroup.Name != taskProgress.Next.GroupName)
+                    flow.Token.ThrowIfCancellationRequested();
+                    if (taskProgress.Next != null && scriptGroup.Name != taskProgress.Next.GroupName)
                     {
                         continue;
                     }
-                }
-                taskProgress.CurrentScriptGroupName = scriptGroup.Name;
-                TaskProgressManager.SaveTaskProgress(taskProgress);
-                await _scriptService.RunMulti(GetNextProjects(scriptGroup), scriptGroup.Name, taskProgress);
-                await Task.Delay(2000);
-            }
-
-            taskProgress.LoopCount++;
-            if (taskProgress is { Loop: true })
-            {
-                taskProgress.LastScriptGroupName = null;
-                taskProgress.LastSuccessScriptGroupProjectInfo = null;
-                taskProgress.Next = null;
-                await StartGroups(scriptGroups, taskProgress);
-            }
-            else
-            {
-                //只有最后一次成功才算
-                if (taskProgress.ConsecutiveFailureCount == 0)
-                {
-                    taskProgress.EndTime = DateTime.Now;
+                    taskProgress.CurrentScriptGroupName = scriptGroup.Name;
                     TaskProgressManager.SaveTaskProgress(taskProgress);
+                    var completed = await _scriptService.RunMulti(GetNextProjects(scriptGroup), scriptGroup.Name, taskProgress);
+                    if (!completed)
+                    {
+                        _logger.LogInformation("配置组 {Name} 未完成，停止连续执行", scriptGroup.Name);
+                        return;
+                    }
+                    await Task.Delay(2000, flow.Token);
                 }
+                flow.Token.ThrowIfCancellationRequested();
+                taskProgress.LoopCount++;
+                if (taskProgress.Loop)
+                {
+                    taskProgress.LastScriptGroupName = null;
+                    taskProgress.LastSuccessScriptGroupProjectInfo = null;
+                    taskProgress.Next = null;
+                }
+            } while (taskProgress.Loop);
 
+            // 只有最后一次成功才算。
+            if (taskProgress.ConsecutiveFailureCount == 0)
+            {
+                taskProgress.EndTime = DateTime.Now;
+                TaskProgressManager.SaveTaskProgress(taskProgress);
             }
+        }
+        catch (OperationCanceledException) when (flow.Token.IsCancellationRequested)
+        {
+            _logger.LogInformation("连续配置组收到停止请求，退出执行");
         }
         catch (Exception e)
         {

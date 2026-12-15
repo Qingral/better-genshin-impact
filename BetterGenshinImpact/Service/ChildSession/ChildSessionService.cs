@@ -33,7 +33,6 @@ public sealed class ChildSessionService : IDisposable
     private readonly ChildSessionConfig _config;
     private readonly ILogger<ChildSessionService> _logger;
     private readonly DispatcherTimer _statusTimer;
-    private readonly ChildSessionOwnership _ownership = new();
     private readonly SemaphoreSlim _launchSemaphore = new(1, 1);
     private readonly CancellationTokenSource _disposeCancellationTokenSource = new();
 
@@ -81,11 +80,6 @@ public sealed class ChildSessionService : IDisposable
 
     public bool WatchModeEnabled => _config.WatchModeEnabled;
 
-    /// <summary>
-    /// 是否已在 Windows 凭据管理器中保存桌面分身的登录密码。
-    /// </summary>
-    public bool HasSavedCredential { get; private set; }
-
     public WindowPositionConfig? NormalWindowPosition
     {
         get => _config.NormalWindowPosition;
@@ -120,15 +114,15 @@ public sealed class ChildSessionService : IDisposable
     public string EnvironmentIssueSummary =>
         ChildSessionEnvironmentCheck.BuildSummary(_environmentIssues);
 
-    public bool HasActiveOwnedChildSession()
+    public bool HasActiveChildSession()
     {
-        if (!_instanceService.Context.IsRoot || _desktopWindow is null)
+        if (!_instanceService.Context.IsRoot)
         {
             return false;
         }
 
         RefreshState();
-        return ChildSessionId.HasValue && ChildSessionId == _ownership.OwnedSessionId;
+        return ChildSessionId is not null;
     }
 
     public ChildSessionService(
@@ -142,7 +136,6 @@ public sealed class ChildSessionService : IDisposable
         _config = configService.Get().ChildSessionConfig;
         SendSystemShortcutsToRemote = _config.SendSystemShortcutsToRemote;
         _logger = logger;
-        HasSavedCredential = TryReadSavedCredential() is not null;
         _statusTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(500)
@@ -182,7 +175,6 @@ public sealed class ChildSessionService : IDisposable
             }
             catch
             {
-                _ownership.CancelConnection();
                 _autoLaunchBetterGiPending = false;
                 _initialConnectionRetriesRemaining = 0;
                 completionSource.TrySetResult(false);
@@ -373,8 +365,6 @@ public sealed class ChildSessionService : IDisposable
     public async Task LogoffAndHideAsync()
     {
         ThrowIfDisposed();
-        var ownedSessionId = _ownership.OwnedSessionId;
-        _ownership.CancelConnection();
         _autoLaunchBetterGiPending = false;
         _initialConnectionRetriesRemaining = 0;
         _pendingRdpSettingChanges = RdpSettingChange.None;
@@ -387,9 +377,7 @@ public sealed class ChildSessionService : IDisposable
             TryDisconnectRdpHost();
             RefreshState("正在断开 RDP 并注销 BetterGI 桌面分身");
 
-            var terminatedSessionId = ownedSessionId is uint sessionId
-                ? await Task.Run(() => ChildSessionNativeMethods.TerminateChildSession(sessionId, wait: true))
-                : null;
+            var terminatedSessionId = await Task.Run(ChildSessionNativeMethods.TerminateChildSession);
             _desktopWindow?.Hide();
             RefreshState(terminatedSessionId is null
                 ? "当前没有桌面分身会话，桌面分身窗口已隐藏"
@@ -415,15 +403,10 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
-            var sessionKnown = ChildSessionNativeMethods.TryGetChildSessionId(out var sessionId);
-            ChildSessionId = sessionId;
-            ConnectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
-            if (sessionKnown)
-            {
-                _ownership.Update(sessionId, connected: ConnectedState == 1);
-            }
-
             var enabled = ChildSessionNativeMethods.IsChildSessionsEnabled();
+            ChildSessionId = ChildSessionNativeMethods.TryGetChildSessionId();
+            ConnectedState = _desktopWindow?.RdpHost.ConnectedState ?? 0;
+
             var connectionText = ConnectedState switch
             {
                 0 => "未连接",
@@ -466,17 +449,16 @@ public sealed class ChildSessionService : IDisposable
         if (_desktopWindow is not null)
         {
             _desktopWindow.IsVisibleChanged -= OnDesktopWindowVisibilityChanged;
-            _desktopWindow.RdpHost.ConnectionStarting -= OnRdpConnectionStarting;
             _desktopWindow.RdpHost.ConnectionFailed -= OnRdpConnectionFailed;
             _desktopWindow.RdpHost.LoginCompleted -= OnRdpLoginCompleted;
             TryDisconnectRdpHost();
         }
 
-        if (_instanceService.Context.IsRoot && _ownership.OwnedSessionId is uint sessionId)
+        if (_instanceService.Context.IsRoot)
         {
             try
             {
-                _ = ChildSessionNativeMethods.TerminateChildSession(sessionId, wait: false);
+                _ = ChildSessionNativeMethods.TerminateChildSession(wait: false);
             }
             catch (Exception exception) when (IsExpectedChildSessionException(exception))
             {
@@ -522,69 +504,12 @@ public sealed class ChildSessionService : IDisposable
 
         _desktopWindow = _serviceProvider.GetRequiredService<ChildSessionWindow>();
         _desktopWindow.IsVisibleChanged += OnDesktopWindowVisibilityChanged;
-        _desktopWindow.RdpHost.ConnectionStarting += OnRdpConnectionStarting;
         _desktopWindow.RdpHost.ConnectionFailed += OnRdpConnectionFailed;
         _desktopWindow.RdpHost.LoginCompleted += OnRdpLoginCompleted;
         _desktopWindow.RdpHost.SetSmartSizing(_config.SmartSizingEnabled);
         _desktopWindow.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         _desktopWindow.RdpHost.SetAudioMuted(AudioMuted);
-        _desktopWindow.RdpHost.SetCredential(TryReadSavedCredential());
         return _desktopWindow;
-    }
-
-    /// <summary>
-    /// 保存桌面分身登录凭据，下次建立 RDP 连接时自动使用。
-    /// </summary>
-    internal void SaveCredential(ChildSessionCredential credential)
-    {
-        ThrowIfDisposed();
-        ChildSessionCredentialStore.Save(credential);
-        HasSavedCredential = true;
-        _desktopWindow?.RdpHost.SetCredential(credential);
-        RefreshState("已保存桌面分身登录密码，下次连接时自动登录");
-    }
-
-    /// <summary>
-    /// 清除已保存的桌面分身登录凭据，恢复为 RDP 默认的登录方式。
-    /// </summary>
-    public void ClearSavedCredential()
-    {
-        ThrowIfDisposed();
-        ChildSessionCredentialStore.Delete();
-        HasSavedCredential = false;
-        _desktopWindow?.RdpHost.SetCredential(null);
-        RefreshState("已清除保存的桌面分身登录密码");
-    }
-
-    private ChildSessionCredential? TryReadSavedCredential()
-    {
-        try
-        {
-            return ChildSessionCredentialStore.TryRead();
-        }
-        catch (Win32Exception exception)
-        {
-            _logger.LogWarning(exception, "读取已保存的桌面分身登录密码失败，将使用默认登录方式");
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// 保存的凭据被拒绝时立即清除，避免后续重试反复用错误密码登录导致账户被锁定。
-    /// </summary>
-    private void DiscardRejectedCredential()
-    {
-        try
-        {
-            ChildSessionCredentialStore.Delete();
-        }
-        catch (Win32Exception exception)
-        {
-            _logger.LogWarning(exception, "清除无效的桌面分身登录密码失败");
-        }
-
-        HasSavedCredential = false;
-        _desktopWindow?.RdpHost.SetCredential(null);
     }
 
     private static void ShowDesktopWindow(Window window)
@@ -688,37 +613,11 @@ public sealed class ChildSessionService : IDisposable
         RefreshState();
     }
 
-    private void OnRdpConnectionStarting(object? sender, EventArgs e)
-    {
-        if (ChildSessionNativeMethods.TryGetChildSessionId(out var sessionId))
-        {
-            _ownership.BeginConnection(sessionId);
-        }
-        else
-        {
-            _ownership.CancelConnection();
-        }
-    }
-
     private void OnRdpConnectionFailed(
         object? sender,
         ChildSessionConnectionFailedEventArgs e)
     {
-        _ownership.CancelConnection();
         _lastConnectionFailure = e;
-
-        if (e.CredentialRejected)
-        {
-            DiscardRejectedCredential();
-            _pendingRdpSettingChanges = RdpSettingChange.None;
-            _rdpSettingsReconnectRetriesRemaining = 0;
-            CompleteConnectionFailure(new ChildSessionConnectionFailedEventArgs(
-                $"{e.Message}\n\n已保存的桌面分身登录密码未通过验证，已自动清除。"
-                + "请在「更多 → 保存登录密码…」中重新保存，或直接重新连接后手动输入密码。",
-                e.ErrorCode,
-                e.ExtendedErrorCode));
-            return;
-        }
 
         if (_pendingRdpSettingChanges != RdpSettingChange.None)
         {
@@ -939,7 +838,6 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     private void CompleteConnectionFailure(ChildSessionConnectionFailedEventArgs e)
     {
-        _ownership.CancelConnection();
         // 统一在这里补充诊断，让「重试耗尽」和「连接超时」两条失败路径给出同样的信息。
         var diagnosed = new ChildSessionConnectionFailedEventArgs(
             $"{e.Message}{BuildFailureDiagnosis()}",

@@ -9,7 +9,7 @@ using OpenCvSharp;
 namespace BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 
 public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFactory bgiOnnxFactory)
-    : IDisposable
+    : IOcrDetector
 {
     private readonly object _sessionLock = new();
     private readonly InferenceSession _session = bgiOnnxFactory.CreateInferenceSession(model, true);
@@ -56,6 +56,8 @@ public class Det(BgiOnnxModel model, OcrVersionConfig config, BgiOnnxSessionFact
     {
         return RunBoxes(src).Select(box => box.Rect).ToArray();
     }
+
+    PaddleOcrDetectionBox[] IOcrDetector.RunBoxes(Mat src) => RunBoxes(src);
 
     internal PaddleOcrDetectionBox[] RunBoxes(Mat src)
     {

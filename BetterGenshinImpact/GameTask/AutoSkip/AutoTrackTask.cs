@@ -40,21 +40,19 @@ public class AutoTrackTask(AutoTrackParam param) : BaseIndependentTask
 
     public async void Start()
     {
-        var hasLock = false;
+        using var flow = CancellationContext.Instance.TryBeginFlow();
+        if (flow is null || !await TaskSemaphore.WaitAsync(0))
+        {
+            Logger.LogError("启动自动追踪功能失败：当前存在正在运行中的独立任务，请不要重复执行任务！");
+            return;
+        }
         try
         {
-            hasLock = await TaskSemaphore.WaitAsync(0);
-            if (!hasLock)
-            {
-                Logger.LogError("启动自动追踪功能失败：当前存在正在运行中的独立任务，请不要重复执行任务！");
-                return;
-            }
-
+            _ct = flow.Token;
+            _ct.ThrowIfCancellationRequested();
             SystemControl.ActivateWindow();
 
             Logger.LogInformation("→ {Text}", "自动追踪，启动！");
-
-            _ct = CancellationContext.Instance.Cts.Token;
 
             TrackMission();
         }
@@ -69,10 +67,12 @@ public class AutoTrackTask(AutoTrackParam param) : BaseIndependentTask
         }
         finally
         {
-            TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
-            Logger.LogInformation("→ {Text}", "自动追踪结束");
-
-            if (hasLock)
+            try
+            {
+                TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
+                Logger.LogInformation("→ {Text}", "自动追踪结束");
+            }
+            finally
             {
                 TaskSemaphore.Release();
             }
@@ -141,6 +141,9 @@ public class AutoTrackTask(AutoTrackParam param) : BaseIndependentTask
                 }
 
                 mapCapture.Derive(nearestRect).Click();
+                // 选中锚点后等待「传送」按钮弹出，再按「用 F 键确认传送」开关确认传送。
+                // 开关关闭时沿用茶包原版行为：点击该按钮。
+                ConfirmTeleportWithFKeyIfEnabled();
                 // 等待自动传送完成
                 Sleep(2000, _ct);
 
@@ -173,6 +176,31 @@ public class AutoTrackTask(AutoTrackParam param) : BaseIndependentTask
         {
             StartTrackPoint();
         }
+    }
+
+    /// <summary>
+    /// 确认传送：识别弹出的「传送」按钮，按茶包引擎的「用 F 键确认传送」开关决定
+    /// 发一次 VK_F 还是点击该按钮。未识别到按钮时按开关决定是否补发 F。
+    /// </summary>
+    private void ConfirmTeleportWithFKeyIfEnabled()
+    {
+        // 按钮 popup 有 50~150ms 延迟，最多探测 15 次 × 100ms = 1.5s
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            using var capture = CaptureToRectArea();
+            using var button = capture.Find(RecognitionAssets.Get("QuickTeleport", "TeleportButton", capture));
+            if (button.IsExist())
+            {
+                AutoTrackPath.TeleportConfirmKey.Confirm(button);
+                return;
+            }
+
+            Sleep(100, _ct);
+        }
+
+        // 没识别到按钮：开关开启时补发一次 F（传送按钮通常就在锚点详情面板里）；
+        // 开关关闭则不动作，交给后续「仍旧在大地图界面，传送失败」判断。
+        AutoTrackPath.TeleportConfirmKey.Confirm();
     }
 
     private void StartTrackPoint()

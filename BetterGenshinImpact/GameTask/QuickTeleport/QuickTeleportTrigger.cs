@@ -110,7 +110,8 @@ internal class QuickTeleportTrigger : ITaskTrigger
         var hasTeleportButton = false;
         imageRegion.Find(GetRecognitionObject("TeleportButton", imageRegion), ra =>
         {
-            ra.Click();
+            // 按「用 F 键确认传送」开关决定发 VK_F 还是点击按钮（开关在茶包引擎设置里）
+            AutoTrackPath.TeleportConfirmKey.Confirm(ra);
             hasTeleportButton = true;
             // if ((DateTime.Now - _prevClickTeleportButtonTime).TotalSeconds > 1)
             // {

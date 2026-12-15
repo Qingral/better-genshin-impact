@@ -14,6 +14,8 @@ using System.Linq;
 using System.Threading;
 using System.Windows;
 using BetterGenshinImpact.GameTask.AutoEat;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -35,6 +37,30 @@ namespace BetterGenshinImpact.GameTask
 
         private readonly System.Timers.Timer _timer = new();
         private int _inferencePauseCount;
+        private long? _lastPickupFrameIdentity;
+
+        // 退出时容器可能已释放。永久暂停单例，避免已排队的 Tick 在租约归还后恢复。
+        private static volatile System.Timers.Timer? _instanceTimer;
+        private static volatile bool _exiting;
+
+        internal static void StopForExit()
+        {
+            SignalExit();
+            DrainForExit();
+        }
+
+        internal static void SignalExit()
+        {
+            _exiting = true;
+            _instanceTimer?.Stop();
+        }
+
+        internal static void DrainForExit()
+        {
+            // Tick 可能正同步等待 UI，不能在退出线程上无限等锁。原生调用另由 shim 排空。
+            if (Monitor.TryEnter(_locker, TimeSpan.FromSeconds(1)))
+                Monitor.Exit(_locker);
+        }
 
         public IDisposable PauseForInference()
         {
@@ -92,6 +118,7 @@ namespace BetterGenshinImpact.GameTask
         /// 当前绑定的运行环境，由 GameRuntimeService 通过 Start / Stop 设置。Tick 线程只读
         /// </summary>
         private volatile GameRuntime? _runtime;
+        private readonly object _unfreezeLock = new();
 
         /// <summary>
         /// 仅供本类保存截图使用；当前运行环境的截图器，未启动时为 null
@@ -124,6 +151,7 @@ namespace BetterGenshinImpact.GameTask
             _metricsService = metricsService;
             _maskWindowHost = maskWindowHost;
             _timer.Elapsed += Tick;
+            _instanceTimer = _timer;
             //_timer.Tick += Tick;
         }
 
@@ -244,7 +272,7 @@ namespace BetterGenshinImpact.GameTask
             // 启动定时器
             _frameIndex = 0;
             _timer.Interval = interval;
-            if (!_timer.Enabled)
+            if (!_exiting && !_timer.Enabled)
             {
                 _timer.Start();
             }
@@ -256,13 +284,16 @@ namespace BetterGenshinImpact.GameTask
         public void Stop()
         {
             _timer.Stop();
-            ChatUiHotkeyGuard.Reset();
-            var runtime = _runtime;
-            if (runtime != null)
+            GameRuntime? runtime;
+            lock (_unfreezeLock)
             {
-                runtime.Window.ViewportChanged -= OnViewportChanged;
+                runtime = _runtime;
                 _runtime = null;
+                FrozenStateDetector.CancelBackgroundEscape();
             }
+            ChatUiHotkeyGuard.Reset();
+            if (runtime != null)
+                runtime.Window.ViewportChanged -= OnViewportChanged;
 
             _gameRect = RECT.Empty;
             _prevGameActive = false;
@@ -272,7 +303,7 @@ namespace BetterGenshinImpact.GameTask
 
         public void StartTimer()
         {
-            if (!_timer.Enabled)
+            if (!_exiting && !_timer.Enabled)
             {
                 _timer.Start();
             }
@@ -307,7 +338,7 @@ namespace BetterGenshinImpact.GameTask
                     // 正在执行时跳过
                     return;
                 }
-                if (_inferencePauseCount > 0) return;
+                if (_exiting || _inferencePauseCount > 0) return;
 
                 var runtime = _runtime;
                 if (runtime == null)
@@ -332,6 +363,7 @@ namespace BetterGenshinImpact.GameTask
                         return;
                     }
 
+                    FrozenStateDetector.CancelBackgroundEscape();
                     ChatUiHotkeyGuard.Reset();
                     if (alive)
                     {
@@ -351,6 +383,7 @@ namespace BetterGenshinImpact.GameTask
                 // 如果是最小化状态，直接不进行截图
                 if (window.IsMinimized)
                 {
+                    FrozenStateDetector.CancelBackgroundEscape();
                     ChatUiHotkeyGuard.Reset();
                     PictureInPictureService.Hide();
                     _maskWindowHost.ReportGameWindow(new GameWindowState(true, false, true, false, default));
@@ -367,6 +400,7 @@ namespace BetterGenshinImpact.GameTask
                 var active = window.IsForeground;
                 if (!active)
                 {
+                    if (window.RequiresForeground) FrozenStateDetector.CancelBackgroundEscape();
                     ChatUiHotkeyGuard.Reset();
 
                     if (_prevGameActive)
@@ -439,9 +473,19 @@ namespace BetterGenshinImpact.GameTask
                 {
                     tickMetrics.Begin();
                 }
+                // 截图开始时绑定当前节点，防止帧跨节点归属。缓存帧不能用来确认列表变化。
+                var pickup = PickupWaypointProgress.Capture();
+                var pickupFrameTime = pickup == null ? 0 : Stopwatch.GetTimestamp();
                 // 捕获游戏画面
                 var captureFrame = gameCapture.Capture();
                 var bitmap = captureFrame?.Frame;
+                var rawFrameIdentity = captureFrame?.FrameIdentity ?? 0;
+                long? frameIdentity = rawFrameIdentity != 0 ? rawFrameIdentity : null;
+                var isNewPickupFrame = !frameIdentity.HasValue || frameIdentity != _lastPickupFrameIdentity;
+                if (bitmap != null)
+                {
+                    _lastPickupFrameIdentity = frameIdentity;
+                }
                 tickMetrics.EndCapture();
                 speedTimer.Record("截图");
 
@@ -460,9 +504,25 @@ namespace BetterGenshinImpact.GameTask
                     PictureInPictureService.Hide();
                 }
 
+                // CaptureContent 可能缩放并释放原图；颜色只在原始像素上取样。
+                var pickupSample = pickup != null && isNewPickupFrame && (active || !window.RequiresForeground)
+                    && !RunnerContext.Instance.IsSuspend
+                    ? pickup.SampleRawFrame(bitmap) : null;
+
+                // 与 Stop 同步，防止尚在抓图的旧 Tick 在停止后重新启动挣脱。
+                lock (_unfreezeLock)
+                {
+                    if (ReferenceEquals(_runtime, runtime))
+                        FrozenStateDetector.TryScheduleBackgroundCheck(bitmap, active || !window.RequiresForeground, RunnerContext.Instance.IsSuspend);
+                }
+
                 // 循环执行所有触发器 有独占状态的触发器的时候只执行独占触发器
                 using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval);
                 ChatUiHotkeyGuard.UpdateVisualState(Bv.DetectChatUi(content.CaptureRectArea));
+
+                pickup?.AcceptSample(pickupSample, content.CaptureRectArea,
+                    (!active && window.RequiresForeground) || RunnerContext.Instance.IsSuspend,
+                    pickupFrameTime, _timer.Interval);
 
                 if (!hasEnabledTriggers)
                 {

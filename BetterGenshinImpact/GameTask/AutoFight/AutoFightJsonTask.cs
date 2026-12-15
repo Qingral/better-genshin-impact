@@ -17,10 +17,10 @@ using System.Threading.Tasks;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 using BetterGenshinImpact.GameTask.Common.Job;
 using OpenCvSharp;
-using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 
@@ -34,14 +34,11 @@ public class AutoFightJsonTask : ISoloTask
     private readonly JsonCombatStrategy _strategy;
     private CancellationToken _ct;
 
-    private DateTime _lastFightFlagTime = DateTime.Now;
-    private int _skipCheckCounter;
 
     private readonly ReturnMainUiTask _returnMainUiTask = new();
     private readonly double _assetScale = TaskContext.Instance().SystemInfo.AssetScale;
     private readonly double _dpi = TaskContext.Instance().DpiScale;
 
-    private static readonly object PickLock = new object();
 
     /// <summary>
     /// 当前队伍中的角色名集合（用于过滤动作节点）
@@ -51,6 +48,30 @@ public class AutoFightJsonTask : ISoloTask
     // 日志防刷：1秒内同一动作名至多输出一次日志
     private string _lastLoggedActionName = "";
     private DateTime _lastLogTime = DateTime.MinValue;
+
+    /// <summary>
+    /// 上一次执行动作的红箭头对准开关（用于动作间状态转移：
+    /// 前一个动作未开启 → 本动作开启时低头；前一个动作开启 → 本动作关闭时中键回正）。
+    /// 初始 false，开战首个动作为 true 时自然触发低头。
+    /// </summary>
+    private bool _lastRedArrowAim;
+
+    // 红箭头对准相关常量（真机标定后可调整，均未乘 dpi）
+    private const int RedArrowLookDownPixels = 3000; // 动作开始前单次大位移把视角拉向最低俯视
+    private const int RedArrowPauseMs = 50;          // 低头 / 回正操作后的等待时间
+
+    // 旋转循环参考恰斯卡特化：独立异步旋转环，步进间隔 100ms 一次，
+    // 每步水平旋转均按比例附带向下下压（见下压比例常量）；力度初始保守，
+    // 之后按红箭头收敛效果乘法自适应调节（见 RedArrowAimLoopAsync），整体仍偏保守防越轴震荡
+    private const int RedArrowStepIntervalMs = 100;   // 旋转环步进间隔（100ms 一次）
+    private const double RedArrowInitialStepX = 30;   // 初始"每度像素"自适应力度（原 150，调为五分之一）
+    private const double RedArrowMinStepX = 5;       // 每度像素下限（防过小空转）
+    private const double RedArrowMaxStepX = 600;     // 每度像素上限（原 120，再翻 5 倍）
+    private const double RedArrowTargetRatio = 0.33; // 目标每次旋转掉角度差值的 33%（剩 67% 下一帧继续，指数收敛）
+    private const double RedArrowEmaNewWeight = 0.3; // EMA 新值权重：平滑后角度 = 0.7×旧 + 0.3×新（参考恰斯卡，抗单帧噪声）
+    private const double RedArrowStepGain = 0.2;     // 每度力度乘法趋近步长指数：单步放大/缩小限制在 ±38%（Math.Pow(factor, 步长)）
+    private const double RedArrowKeepDownRatio = 0.2; // 每步下压比例：下压 = 0.2 × 水平步进（参考恰斯卡 0.194 辅助比）
+    private const double RedArrowLogIntervalMs = 500; // 红箭头索敌日志节流间隔（每 0.5 秒至多输出一条）
 
     /// <summary>
     /// 当前操作的角色名（私有状态，不污染全局 CurrentAvatarName）
@@ -63,13 +84,18 @@ public class AutoFightJsonTask : ISoloTask
     /// </summary>
     private class PrioritizedAction
     {
-        public JsonAction Action { get; set; }
-        public string Expression { get; set; }
+        public required JsonAction Action { get; set; }
+        public required string Expression { get; set; }
         public int Priority { get; set; }
     }
 
     // 战斗点位
     public static WaypointForTrack? FightWaypoint { get; set; } = null;
+
+    /// <summary>
+    /// 战斗中回点：上一轮启动的异步坐标快照任务（串行不叠加，取完即弃）
+    /// </summary>
+    private Task<Point2f>? _backToFightPositionTask;
 
     private AutoFightTask.TaskFightFinishDetectConfig _finishDetectConfig;
 
@@ -90,30 +116,32 @@ public class AutoFightJsonTask : ISoloTask
         _ct = ct;
         AvatarRecognition.SetCurrentAutoFightParam(_taskParam);
         AvatarRecognition.ClearLegendaryBarTracker();
-        CancellationTokenSource? cts2 = null;
-        CancellationTokenRegistration cts2Registration = default;
-        ExperienceDetector? expDetector = null;
+        _fightEndFlag = false;
+        _teamCharacterNames.Clear();
+        using var cdReadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pendingReads = new List<(ESkillCdTracker.Attempt Attempt, Task Read)>();
+        Task finalCdRead = Task.CompletedTask;
+        ESkillCdTracker.Attempt? finalAttempt = null;
 
-        async Task StopExperienceDetectorAsync()
+        Task ReadMissingCd(Avatar avatar, ESkillCdTracker.Attempt attempt, ImageRegion? frame, DateTime sampledAt)
         {
-            var detector = expDetector;
-            if (detector == null) return;
+            pendingReads.RemoveAll(entry => entry.Read.IsCompleted);
+            foreach (var entry in pendingReads)
+                if (entry.Attempt == attempt) return entry.Read;
 
-            expDetector = null;
-            try
-            {
-                await detector.StopAsync();
-            }
-            finally
-            {
-                detector.Dispose();
-            }
+            var read = TryReadMissingSkillCd(avatar, attempt, frame, sampledAt, cdReadCts.Token);
+            if (!read.IsCompleted) pendingReads.Add((attempt, read));
+            return read;
         }
+
 
         try
         {
             LogScreenResolution();
             var combatScenes = CombatScenes.GetCombatScenesWithRetry();
+            using var linked = FightRunner.LinkPathing(combatScenes, ct);
+            ct = linked?.Token ?? ct;
+            ct.ThrowIfCancellationRequested();
     
             // 收集当前队伍角色名
             foreach (var avatar in combatScenes.GetAvatars())
@@ -127,6 +155,17 @@ public class AutoFightJsonTask : ISoloTask
                 .Where(a => string.IsNullOrEmpty(a.Character) || _teamCharacterNames.Contains(a.Character))
                 .ToList();
     
+            if (_taskParam.UseAsyncFinishDetect)
+            {
+                var disabled = filteredActions.Where(IsPureCheck).ToHashSet();
+                if (disabled.Count > 0)
+                {
+                    Logger.LogInformation("JSON 异步检测禁用纯 check 节点及其全部优先级：{Names}",
+                        string.Join("、", disabled.Select(a => string.IsNullOrEmpty(a.Name) ? $"#{a.Index}" : a.Name)));
+                    filteredActions.RemoveAll(disabled.Contains);
+                }
+            }
+
             // 展开为优先级条目：每个动作产生 1个主条目 + N个 morePriorities 条目
             var validActions = new List<PrioritizedAction>();
             foreach (var action in filteredActions)
@@ -164,49 +203,34 @@ public class AutoFightJsonTask : ISoloTask
                 return;
             }
     
-            // 新的取消token
-            cts2 = new CancellationTokenSource();
-            cts2Registration = ct.Register(cts2.Cancel);
-    
-            combatScenes.BeforeTask(cts2.Token);
+            using var fightCtx = new FightExecutionContext("JSON", _taskParam.UseAsyncFinishDetect, ct);
+            _ct = ct;
+            AutoFightTask.BeginFightRecoveryState();
             // 设置初始当前角色名（用于无 Character 字段的通用 action 回退）
             _currentAvatarName = combatScenes.GetAvatars().FirstOrDefault()?.Name ?? _currentAvatarName;
             TimeSpan fightTimeout = TimeSpan.FromSeconds(_taskParam.Timeout);
-            Stopwatch timeoutStopwatch = Stopwatch.StartNew();
+
     
             AutoFightSeek.RotationCount = 0;
-            AutoFightTask.FightStatusFlag = true;
+
+            // 每场新战斗重置游泳回点与结束请求标志，避免跨战斗残留
+            AutoFightTask.FightEndRequested = false;
+            AutoFightTask.SwimBackToFightPerformed = false;
     
             var fightEndFlag = false;
-            var timeOutFlag = false;
             string lastFightName = "";
     
             // 初始化条件求值器（传入策略动作名，供条件词法按名称合并连字符）
             var evaluator = new ConditionEvaluator(combatScenes, () => CaptureToRectArea(),
                 _strategy.Actions.Where(a => !string.IsNullOrEmpty(a.Name)).Select(a => a.Name));
     
-            // 基于经验值的战后拾取检测
-            if (_taskParam.KazuhaPickupEnabled && _taskParam.ExpBasedPickupEnabled)
-            {
-                using var gameCaptureRegion = CaptureToRectArea();
-                var expRos = AutoFightAssets.Get(gameCaptureRegion).ExperienceRecognitionObjects;
-                expDetector = new ExperienceDetector(expRos, cts2.Token);
-                expDetector.Start();
-            }
-
-            // 战斗前动作
-            await RunPreActions(combatScenes, evaluator);
-    
-            // 战斗操作
-            var fightTask = Task.Run(async () =>
-            {
-                try
+            var shouldPickup = await FightRunner.RunAsync(fightCtx, combatScenes, _taskParam, _finishDetectConfig,
+                async () =>
                 {
-                    JsonAction? lastExecutedAction = null;
+                    var fightToken = fightCtx.FightToken;
                     // 战斗开始时重置最近一次检查时间，供更快触发战斗结束检查判断间隔使用
                     AutoFightTask.LastFightFinishCheckTime = DateTime.Now;
-                    // 记录开战时间，供"开战后一段时间阻断战斗结束检查"使用
-                    AutoFightTask.FightStartTime = DateTime.Now;
+
                     // 每场新战斗重置"敌人可见时跳过战斗结束检查"的连续跳过计数
                     AutoFightTask.ResetSkipCheckCounter();
                     TimeSpan checkFightFinishTime = TimeSpan.FromSeconds(_finishDetectConfig.CheckTime); //检查战斗结束的超时时间
@@ -216,7 +240,7 @@ public class AutoFightJsonTask : ISoloTask
                     // 返回是否检测到战斗结束
                     async Task<bool> FastCheckFightFinishAsync(string prevName, string actionName, bool afterSwitch = false)
                     {
-                        if (_taskParam is not { FightFinishDetectEnabled: true } || !_finishDetectConfig.FastCheckEnabled)
+                        if (fightCtx.UseAsyncFinishDetect || !_taskParam.FightFinishDetectEnabled || !_finishDetectConfig.FastCheckEnabled)
                             return false;
 
                         // 本动作执行后的实际角色（无 Character 时沿用当前角色）
@@ -239,7 +263,7 @@ public class AutoFightJsonTask : ISoloTask
                                 delayTime = characterDelayTime;
                             }
 
-                            var endFlag = await AutoFightTask.CheckFightFinish(_finishDetectConfig, _ct,
+                            var endFlag = await AutoFightTask.CheckFightFinish(_finishDetectConfig, fightToken,
                                 delayTime, _finishDetectConfig.DetectDelayTime);
                             if (endFlag)
                             {
@@ -250,19 +274,26 @@ public class AutoFightJsonTask : ISoloTask
                         return false;
                     }
 
-                    while (!cts2.Token.IsCancellationRequested)
+                    while (!fightToken.IsCancellationRequested)
                     {
-                        if (timeoutStopwatch.Elapsed > fightTimeout)
+                        if (fightCtx.FightStopwatch.Elapsed > fightTimeout)
                         {
                             Logger.LogInformation("战斗超时结束");
                             fightEndFlag = true;
-                            timeOutFlag = true;
+                            fightCtx.TryRequestEnd(FightEndReason.Timeout, fightCtx.UseAsyncFinishDetect);
                             break;
                         }
-    
+
+                        // 战斗中回点：消费上一轮异步坐标快照结果（距离超过触发距离则同步执行回点动作，阻塞战斗）
+                        await CheckBackToFight(fightToken);
+
                         // 每次循环开始：截图一次，供所有条件求值复用
+                        var sampledAt = DateTime.UtcNow;
                         using var capture = CaptureToRectArea();
                         evaluator.SetCachedCapture(capture);
+
+                        // 战斗中回点：本轮截图拷贝后启动异步坐标获取（不阻塞战斗，后台任务用后释放拷贝）
+                        StartBackToFightPositionTask(capture, fightToken);
 
                         var anyExecuted = false;
 
@@ -271,10 +302,10 @@ public class AutoFightJsonTask : ISoloTask
 
                         foreach (var prioritizedAction in validActions)
                             {
-                                if (cts2.Token.IsCancellationRequested) break;
-    
+                                fightToken.ThrowIfCancellationRequested();
+
                                 var action = prioritizedAction.Action;
-    
+
                                 // 求值条件表达式：当前动作序号（用于 since/last-exec/count 缺省指代本动作）传动作真实 Index，
                                 // 不能传排序用的 Priority（MorePriority 条目的 Priority 与该动作 Index 不同，会导致缺省查询查不到记录）
                                 var conditionMet = evaluator.Evaluate(
@@ -282,7 +313,7 @@ public class AutoFightJsonTask : ISoloTask
                                     action.Index,
                                     action.Character,
                                     action.Name);
-    
+
                                 if (!conditionMet)
                                 {
                                     continue;
@@ -303,6 +334,10 @@ public class AutoFightJsonTask : ISoloTask
                                     var avatar = combatScenes.SelectAvatar(action.Character);
                                     if (avatar == null) continue;
 
+                                    if (prevAvatarName != action.Character && combatScenes.SelectAvatar(prevAvatarName) is { } outgoing)
+                                    {
+                                        _ = ReadMissingCd(outgoing, ESkillCdTracker.Current(outgoing.Name), capture, sampledAt);
+                                    }
                                     avatar.Switch();
                                     _currentAvatarName = action.Character;
                                 }
@@ -319,10 +354,10 @@ public class AutoFightJsonTask : ISoloTask
                                     // 战斗结束则跳过当前动作（切人、执行均不进行）
                                     break;
                                 }
-    
+
                                 // 执行动作
-                                await ExecuteAction(combatScenes, action);
-    
+                                var skillAttempt = await ExecuteAction(combatScenes, action, fightCtx);
+
                                 // 确保E技能释放成功
                                 if (action.EnsureCast)
                                 {
@@ -332,181 +367,176 @@ public class AutoFightJsonTask : ISoloTask
                                     var avatar = combatScenes.SelectAvatar(characterName);
                                     if (avatar != null)
                                     {
-                                        var imageAfterAction = CaptureToRectArea();
-                                        try
+                                        var retry = 5;
+                                        while (retry > 0 && !_fightEndFlag && !AutoFightTask.FightEndRequested)
                                         {
-                                            var retry = 5;
-                                            while (!(await AutoFightSkill.AvatarSkillAsync(Logger, avatar, false, 1, _ct, imageAfterAction)) && retry > 0)
-                                            {
-                                                Logger.LogWarning("{Name} 未检测到技能冷却，重新执行", action.Name);
-                                                // 防止在纳塔飞天或爬墙
-                                                InputHub.ReleaseAll();
-                                                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                                await Delay(200, _ct);
-                                                // 重新执行整个动作
-                                                await ExecuteAction(combatScenes, action);
-                                                var previousImage = imageAfterAction;
-                                                imageAfterAction = CaptureToRectArea();
-                                                previousImage.Dispose();
-                                                await Task.Delay(30, _ct);
-                                                retry--;
-                                            }
-                                        }
-                                        finally
-                                        {
-                                            imageAfterAction.Dispose();
+                                            fightToken.ThrowIfCancellationRequested();
+                                            if (await AutoFightSkill.IsCastOnCooldown(Logger, avatar, skillAttempt, fightToken)) break;
+                                            fightToken.ThrowIfCancellationRequested();
+                                            Logger.LogWarning("{Name} 未检测到技能冷却，重新执行", action.Name);
+                                            // 防止在纳塔飞天或爬墙
+                                            InputHub.ReleaseAll();
+                                            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                                            InputHub.Foreground.SimulateAction(GIActions.Drop);
+                                            await Delay(200, fightToken);
+                                            // 重新执行整个动作，只认可这次动作的战技识别结果
+                                            skillAttempt = await ExecuteAction(combatScenes, action, fightCtx);
+                                            await Task.Delay(30, fightToken);
+                                            retry--;
                                         }
                                     }
                                 }
-    
+
+                                fightToken.ThrowIfCancellationRequested();
                                 evaluator.UpdateLastExecTime(action.Index, action.Name);
-                                lastExecutedAction = action;
+
                                 anyExecuted = true;
                                 lastFightName = action.Character ?? "";
-    
-                                if (_fightEndFlag) break;
+
+                                if (_fightEndFlag || AutoFightTask.FightEndRequested) break;
 
                                 // 执行完第一个满足条件的动作后重新判断
                                 break;
                             }
-    
-                        if (fightEndFlag || _fightEndFlag) break;
-    
+
+                        if (fightEndFlag || _fightEndFlag || AutoFightTask.FightEndRequested) break;
+
                         if (!anyExecuted)
                         {
-                            await Delay(200, _ct);
+                            await Delay(200, fightToken);
                         }
                     }
-                }
-                catch (Exception e)
-                {
-                    Debug.WriteLine(e.Message);
-                    Debug.WriteLine(e.StackTrace);
-                    throw;
-                }
-                finally
-                {
-                    InputHub.ReleaseAll();
-                    AutoFightTask.FightStatusFlag = false;
-                }
-            }, cts2.Token);
-    
-            // 在持续索敌循环启动前标记战斗进行中，避免索敌循环因 FightStatusFlag 仍为 false 而立即退出
-            AutoFightTask.FightStatusFlag = true;
-    
-            // 启动持续索敌循环（异步后台运行，与战斗任务并发）
-            // 使用独立的 CancellationTokenSource，以便在战后独立取消索敌循环，不影响 cts2 关联的其他组件（如 expDetector）
-            using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(cts2.Token);
-            Task? targetingTask = null;
-            if (_taskParam.EnableCombatTargeting)
+                }, () => RunPreActions(combatScenes, evaluator, fightCtx));
+            ct.ThrowIfCancellationRequested();
+            var timeOutFlag = fightCtx.EndReason == FightEndReason.Timeout;
+            if (_lastRedArrowAim)
             {
-                targetingTask = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await AvatarRecognition.ContinuousTargetingLoopAsync(targetingCts.Token, () => !AutoFightTask.FightStatusFlag);
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (Exception e)
-                    {
-                        Logger.LogError(e, "持续索敌循环异常");
-                    }
-                }, targetingCts.Token);
+                _lastRedArrowAim = false;
+                InputHub.Foreground.Mouse.MiddleButtonClick();
+                await Delay(RedArrowPauseMs, ct);
             }
-    
-            try
+            if (!shouldPickup)
             {
-                await fightTask;
+                if (_taskParam.PickDropsAfterFightEnabled && combatScenes.SelectAvatar("枫原万叶") == null &&
+                    combatScenes.SelectAvatar("琴") == null)
+                    await new ScanPickTask().Start(ct, _taskParam.PickDropsAfterFightSeconds);
+                return;
             }
-            finally
+            if (combatScenes.SelectAvatar(_currentAvatarName) is { } lastAvatar)
             {
-                // 战斗结束后（无论正常/异常），停止并等待索敌循环完成清理（ReleaseAllKey / MiddleButtonClick），
-                // 避免其 finally 在拾取/切人过程中释放按键，干扰万叶E吸怪等操作
-                if (targetingTask != null)
-                {
-                    await targetingCts.CancelAsync();
-                    try { await targetingTask; } catch (OperationCanceledException) { }
-                }
-                AutoFightTask.FightStatusFlag = false;
+                finalAttempt = ESkillCdTracker.Current(lastAvatar.Name);
+                finalCdRead = ReadMissingCd(lastAvatar, finalAttempt, null, DateTime.UtcNow);
             }
-    
-            try
-            {
-                // 基于经验值检测结果的拾取判断
-                if (_taskParam.KazuhaPickupEnabled && _taskParam.ExpBasedPickupEnabled && expDetector != null)
-                {
-                    if (!expDetector.HasDetectedExperience)
-                    {
-                        Logger.LogInformation("基于经验值判断：等待经验值检测结果");
-                        var waitMs = 1100;
-                        while (!expDetector.HasDetectedExperience && waitMs > 0)
-                        {
-                            await Delay(100, _ct);
-                            waitMs -= 100;
-                        }
-                    }
-    
-                    var shouldPickup = expDetector.HasDetectedExperience;
-                    Logger.LogInformation("基于经验值判断：{Result} 战后拾取", shouldPickup ? "执行" : "不执行");
-    
-                    if (!shouldPickup)
-                    {
-                        if (_taskParam is { PickDropsAfterFightEnabled: true })
-                        {
-                            await new ScanPickTask().Start(_ct, _taskParam.PickDropsAfterFightSeconds);
-                        }
-                        return;
-                    }
-                }
-            }
-            finally
-            {
-                await StopExperienceDetectorAsync();
-            }
-    
-            // 战后拾取（完全参照 AutoFightTask）
-            await PostFightPickup(combatScenes, timeOutFlag, lastFightName);
+
+            await PostFightPickup(combatScenes, timeOutFlag, lastFightName, finalAttempt, finalCdRead);
+
+        }
+        catch
+        {
+            cdReadCts.Cancel();
+            throw;
         }
         finally
         {
-            // 战斗可能在创建 fightTask 前因复活/恢复异常退出，统一清理战斗状态。
+            _lastRedArrowAim = false;
             AutoFightTask.FightStatusFlag = false;
             AvatarRecognition.ClearCurrentAutoFightParam();
-            try
+            AutoFightTask.ClearFightRecoveryState();
+            if (_backToFightPositionTask != null)
             {
-                await StopExperienceDetectorAsync();
+                await _backToFightPositionTask;
+                _backToFightPositionTask = null;
             }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e, "停止 JSON 战斗经验检测时发生异常");
-            }
-            try
-            {
-                cts2?.Cancel();
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e, "取消 JSON 战斗令牌时发生异常");
-            }
-            finally
-            {
-                cts2Registration.Dispose();
-                cts2?.Dispose();
-            }
+            await Task.WhenAll(pendingReads.Select(entry => entry.Read));
         }
     }
 
     private bool _fightEndFlag;
 
-    /// <summary>执行单个 JSON 动作节点</summary>
-    private async Task ExecuteAction(CombatScenes combatScenes, JsonAction action)
+    /// <summary>切人时复用循环截图，战斗结束时按需截图，只向后台交付冷却数字区域。</summary>
+    private static Task TryReadMissingSkillCd(Avatar avatar, ESkillCdTracker.Attempt attempt, ImageRegion? capture, DateTime sampledAt, CancellationToken ct)
     {
+        if (ct.IsCancellationRequested || !ESkillCdTracker.NeedsMeasurement(attempt, sampledAt))
+            return Task.CompletedTask;
+
+        Mat cooldownArea;
+        try
+        {
+            using var finalCapture = capture == null ? CaptureToRectArea() : null;
+            var frame = capture ?? finalCapture!;
+            using var area = frame.DeriveCrop(AutoFightAssets.Get(frame).ECooldownRect);
+            cooldownArea = area.SrcMat.Clone();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "{Name} 读取战技 CD 区域失败", avatar.Name);
+            return Task.CompletedTask;
+        }
+
+        // 由回调释放独立的小图，即使开跑前取消也不泄漏。
+        return Task.Run(() =>
+        {
+            using (cooldownArea)
+            {
+                try
+                {
+                    ESkillCdTracker.TryObserveInBackground(attempt, sampledAt, () => avatar.ReadSkillCdByOcr(cooldownArea), ct);
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogDebug(ex, "{Name} 补读战技 CD 失败", avatar.Name);
+                }
+            }
+        });
+    }
+
+    /// <summary>执行单个 JSON 动作节点</summary>
+    private static bool IsPureCheck(JsonAction action)
+    {
+        // 调度前只解析有可能包含 check 的节点，避免提前执行其他动作的参数校验。
+        if (string.IsNullOrWhiteSpace(action.Action) ||
+            !Method.Check.Alias.Any(alias => action.Action.Contains(alias, StringComparison.OrdinalIgnoreCase))) return false;
+        var commands = CombatScriptParser.ParseLinePart(action.Action, action.Character ?? "");
+        return commands.Count > 0 && commands.All(c => c.Method == Method.Check);
+    }
+
+    private async Task<ESkillCdTracker.Attempt?> ExecuteAction(CombatScenes combatScenes, JsonAction action, FightExecutionContext fightCtx)
+    {
+        var fightToken = fightCtx.FightToken;
+        fightToken.ThrowIfCancellationRequested();
+        AvatarRecognition.SkipSeekScope? redArrowScope = null;
+        CancellationTokenSource? redArrowCts = null;
+        Task? redArrowTask = null;
         try
         {
             var character = string.IsNullOrEmpty(action.Character)
                 ? _currentAvatarName
                 : action.Character;
+
+            // 红箭头索敌对准状态机
+            if (action.RedArrowAim)
+            {
+                // 整个动作期间独占视角：关闭持续索敌循环（参考恰斯卡特化 BeginExclusiveOperation 用法）
+                redArrowScope = AvatarRecognition.BeginExclusiveOperation();
+
+                // 前一个动作未开启（含开战首动作）→ 动作开始前单次大位移把视角拉到最低俯视
+                if (!_lastRedArrowAim)
+                {
+                    InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(RedArrowLookDownPixels * _dpi));
+                    await Delay(RedArrowPauseMs, fightToken);
+                }
+
+                // 动作进行期间启动异步旋转循环
+                redArrowCts = CancellationTokenSource.CreateLinkedTokenSource(fightToken);
+                redArrowTask = Task.Run(() => RedArrowAimLoopAsync(redArrowCts.Token), redArrowCts.Token);
+            }
+            else if (_lastRedArrowAim)
+            {
+                // 前一个动作开启、当前未开启 → 点按一次鼠标中键回正视角
+                InputHub.Foreground.Mouse.MiddleButtonClick();
+                await Delay(RedArrowPauseMs, fightToken);
+            }
+            _lastRedArrowAim = action.RedArrowAim;
 
             var commands = CombatScriptParser.ParseLinePart(action.Action, character);
 
@@ -514,19 +544,25 @@ public class AutoFightJsonTask : ISoloTask
             LogActionOnce(action.Name);
 
             CombatCommand? lastSubCmd = null;
+            ESkillCdTracker.Attempt? skillAttempt = null;
             foreach (var cmd in commands)
             {
-                if (_ct.IsCancellationRequested) break;
+                fightToken.ThrowIfCancellationRequested();
+                if (fightCtx.UseAsyncFinishDetect && cmd.Method == Method.Check)
+                {
+                    fightCtx.SkippedCheckCount++;
+                    continue;
+                }
 
-                cmd.Execute(combatScenes, lastSubCmd);
+                skillAttempt = cmd.ExecuteWithSkillAttempt(combatScenes, lastSubCmd) ?? skillAttempt;
                 lastSubCmd = cmd;
 
-                if (_fightEndFlag) break;
+                if (_fightEndFlag || AutoFightTask.FightEndRequested) break;
 
                 // 仅由 check 指令触发战斗结束检测
                 if (cmd.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
                 {
-                    _fightEndFlag = await AutoFightTask.CheckFightFinish(_finishDetectConfig, _ct,
+                    _fightEndFlag = await AutoFightTask.CheckFightFinish(_finishDetectConfig, fightToken,
                         _finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime);
                     if (_fightEndFlag)
                     {
@@ -538,20 +574,151 @@ public class AutoFightJsonTask : ISoloTask
 
             // 更新当前角色名，供后续无指定角色动作使用
             _currentAvatarName = character;
+            return skillAttempt;
         }
         catch (RetryException)
         {
-            // 复活/恢复信号必须传递给 PathExecutor，以便重跑当前路径段。
+            // 游泳/复活恢复信号必须传递给 PathExecutor，以便重跑当前路径段。
+            throw;
+        }
+        catch (Exception e) when (e is OperationCanceledException or NormalEndException || fightToken.IsCancellationRequested)
+        {
+            fightToken.ThrowIfCancellationRequested();
             throw;
         }
         catch (Exception e)
         {
             Logger.LogError("自动战斗：{Name} 执行失败：{Msg}", action.Name, e.Message);
+            return null;
         }
         finally
         {
-            InputHub.ReleaseAll();
+            // 停止并等待红箭头对准循环，释放排他作用域
+            try
+            {
+                redArrowCts?.Cancel();
+                if (redArrowTask != null) await redArrowTask;
+            }
+            catch (OperationCanceledException) when (redArrowCts?.IsCancellationRequested == true) { }
+            finally
+            {
+                redArrowCts?.Dispose();
+                redArrowScope?.Dispose();
+                if (!fightToken.IsCancellationRequested) InputHub.ReleaseAll();
+            }
         }
+    }
+
+    /// <summary>
+    /// 红箭头对准循环：动作执行期间持续旋转视角，使顶部（-90°）对准红箭头。
+    /// 旋转逻辑参考恰斯卡特化：独立异步旋转环（每 100ms 一步）。
+    /// 反馈指标为红箭头与顶部的夹角（不使用视角朝向）：
+    ///   1. 每帧识别红箭头，始终以最接近顶部（-90°）的箭头作为目标；
+    ///   2. 单次旋转目标角度 = 当前夹角的 33%（每次吃掉 33% 差异，剩 67% 下一帧继续，指数收敛逼近顶部）；
+    ///   3. 单次旋转力度（px）= 目标角度 × 每度像素系数 stepX（自适应力度，随收敛效果乘法调节）；
+    ///   4. 自适应用 EMA 逐步调节（参考恰斯卡平滑转动，不依赖最近一次、不跳变）：
+    ///      a) 相邻帧箭头夹角差（≈本次实际旋转角）做指数移动平均平滑，抗单帧识别噪声；
+    ///      b) 用 平滑后实际角 与 目标角（夹角的 33%）求比例因子 factor，
+    ///         力度按 current×factor^步长 逐步趋近（单步受限）而非一次性跳变，向目标收敛；
+    ///   5. 每步均附带按比例向下下压，保持视角最低。
+    /// 注意：方向符号需真机标定（原神视角旋转方向与图像角度符号的关系无法静态确定）。
+    /// </summary>
+    private async Task RedArrowAimLoopAsync(CancellationToken ct)
+    {
+        // 每度像素系数（自适应力度）：初始保守，之后按红箭头收敛效果用 EMA 逐步调节
+        double stepX = RedArrowInitialStepX;
+        double? lastAngle = null; // 上一帧目标箭头角度，用于估算本次实际旋转角
+        double emaActual = 0;     // 本次实际旋转角的指数移动平均（EMA 平滑，抗单帧识别噪声）
+        var lastLogTime = DateTime.MinValue; // 日志节流：每 0.5 秒至多输出一条
+
+        while (!ct.IsCancellationRequested)
+        {
+            using (var capture = CaptureToRectArea())
+            {
+                var angles = AvatarRecognition.FindRedArrowAngles(capture);
+                if (angles.Count > 0)
+                {
+                    // 始终以最接近屏幕顶部（-90°）的箭头作为目标
+                    double bestAngle = 0, bestDiff = double.MaxValue;
+                    foreach (var a in angles)
+                    {
+                        double diff = Math.Abs(AngleDiffDeg(a, -90));
+                        if (diff < bestDiff)
+                        {
+                            bestDiff = diff;
+                            bestAngle = a;
+                        }
+                    }
+
+                    // 当前夹角（红箭头与顶部的角度差）
+                    double deviation = AngleDiffDeg(bestAngle, -90);
+                    double absDev = Math.Abs(deviation);
+
+                    // EMA 自适应调节（参考恰斯卡平滑转动）：逐步、平滑地调节每度力度，不依赖最近一次、不跳变
+                    if (lastAngle.HasValue && absDev > 0.5)
+                    {
+                        // 本次实际旋转角（相邻帧目标箭头角差，≈相机旋转给箭头带来的角度变化）
+                        double actual = Math.Abs(AngleDiffDeg(bestAngle, lastAngle.Value));
+                        if (actual > 0.5 && stepX > RedArrowMinStepX)
+                        {
+                            // a) 对实际旋转角做指数移动平均平滑（新值权重 RedArrowEmaNewWeight）
+                            emaActual = emaActual > 0 ? emaActual * (1 - RedArrowEmaNewWeight) + actual * RedArrowEmaNewWeight : actual;
+                            // b) 目标角 = 当前夹角的 33%
+                            double targetDeg = absDev * RedArrowTargetRatio;
+                            //    因子 = 目标角 / 平滑后实际角：实际角大于目标 → factor<1 → 逐步调小力度；反之逐步调大
+                            double factor = Math.Clamp(targetDeg / Math.Max(emaActual, 0.01), 0.2, 5.0);
+                            if (Math.Abs(factor - 1) > 0.1)
+                            {
+                                //    力度按 current×factor^步长 逐步趋近（单步受限，防跳变/震荡）
+                                stepX = Math.Clamp(stepX * Math.Pow(factor, RedArrowStepGain), RedArrowMinStepX, RedArrowMaxStepX);
+                            }
+                        }
+                    }
+
+                    // 单次旋转力度（px）= 目标角度（夹角的 33%）× 每度像素系数
+                    double appliedStep = absDev * RedArrowTargetRatio * stepX;
+                    int dir = deviation >= 0 ? 1 : -1; // 顶部右侧（deviation>0）→ 右移视角使其回归顶部
+                    // 日志节流：每 0.5 秒至多输出一条，列出全部红箭头位置、角度差值、当前自适应旋转力度
+                    if ((DateTime.Now - lastLogTime).TotalMilliseconds >= RedArrowLogIntervalMs)
+                    {
+                        lastLogTime = DateTime.Now;
+                        var posStr = string.Join("，", angles.Select(a => a.ToString("F1")));
+                        Logger.LogInformation("红箭头位置：{Pos}，角度差值 {Diff:F1}°，当前自适应旋转力度 {Adaptive:F0}",
+                            posStr, absDev, stepX);
+                    }
+                    InputHub.Foreground.Mouse.MoveMouseBy(
+                        (int)(appliedStep * dir * _dpi),
+                        (int)(RedArrowKeepDownRatio * appliedStep * _dpi));
+                    lastAngle = bestAngle;
+                }
+                else
+                {
+                    // 未识别到红箭头：仅重置角度反馈基准（lastAngle/emaActual），
+                    // 力度 stepX 是整场战斗的自适应状态，需全程保留（dpi 等不中途变），不在此重置；
+                    // 期间仅向下下压保持视角最低
+                    lastAngle = null;
+                    emaActual = 0;
+                    if ((DateTime.Now - lastLogTime).TotalMilliseconds >= RedArrowLogIntervalMs)
+                    {
+                        lastLogTime = DateTime.Now;
+                        Logger.LogInformation("红箭头位置：无，角度差值 -，当前自适应旋转力度 {Adaptive:F0}", stepX);
+                    }
+                    InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(RedArrowInitialStepX * RedArrowTargetRatio * RedArrowKeepDownRatio * _dpi));
+                }
+            }
+            await Task.Delay(RedArrowStepIntervalMs, ct);
+        }
+    }
+
+    /// <summary>
+    /// 角度差归一化到 (-180, 180]（度）
+    /// </summary>
+    private static double AngleDiffDeg(double a, double b)
+    {
+        double d = a - b;
+        while (d > 180) d -= 360;
+        while (d <= -180) d += 360;
+        return d;
     }
 
     /// <summary>日志防刷：同一动作名在1秒内至多输出一次日志</summary>
@@ -567,7 +734,7 @@ public class AutoFightJsonTask : ISoloTask
     }
 
     /// <summary>执行战斗前动作</summary>
-    private async Task RunPreActions(CombatScenes combatScenes, ConditionEvaluator evaluator)
+    private async Task RunPreActions(CombatScenes combatScenes, ConditionEvaluator evaluator, FightExecutionContext fightCtx)
     {
         if (_strategy.Info.PreActions == null || _strategy.Info.PreActions.Count == 0)
             return;
@@ -578,7 +745,7 @@ public class AutoFightJsonTask : ISoloTask
 
         foreach (var preAction in _strategy.Info.PreActions)
         {
-            if (_ct.IsCancellationRequested) break;
+            fightCtx.FightToken.ThrowIfCancellationRequested();
 
             var firstSpaceIndex = preAction.IndexOf(' ');
             var character = _currentAvatarName;
@@ -590,11 +757,16 @@ public class AutoFightJsonTask : ISoloTask
             }
 
             var cmdList = CombatScriptParser.ParseLineCommands(commands, character);
+            if (fightCtx.UseAsyncFinishDetect)
+            {
+                fightCtx.SkippedCheckCount += cmdList.RemoveAll(cmd => cmd.Method == Method.Check);
+                if (cmdList.Count == 0) continue;
+            }
             var combatScript = new CombatScript([character], cmdList);
 
             try
             {
-                await CombatScriptExecutor.ExecuteAsync(combatScript, _ct, Logger, combatScenes);
+                await CombatScriptExecutor.ExecuteAsync(combatScript, fightCtx.FightToken, Logger, combatScenes);
             }
             catch (RetryException e)
             {
@@ -602,13 +774,17 @@ public class AutoFightJsonTask : ISoloTask
                 throw;
             }
             Logger.LogInformation("战斗前动作：{Action}", preAction);
-            await Delay(300, _ct);
+            await Delay(300, fightCtx.FightToken);
         }
     }
 
     /// <summary>战后拾取</summary>
-    private async Task PostFightPickup(CombatScenes combatScenes, bool timeOutFlag, string lastFightName)
+    private async Task PostFightPickup(CombatScenes combatScenes, bool timeOutFlag, string lastFightName,
+        ESkillCdTracker.Attempt? finalAttempt, Task finalCdRead)
     {
+        // 是否选中了万叶/琴（用于控制光柱扫描：仅当队伍无万叶/琴或开关关闭时才扫描）
+        bool kazuhaOrQinSelected = false;
+
         if (_taskParam.KazuhaPickupEnabled)
         {
             var picker = combatScenes.SelectAvatar("枫原万叶") ?? combatScenes.SelectAvatar("琴");
@@ -704,10 +880,10 @@ public class AutoFightJsonTask : ISoloTask
                         RunnerContext.Instance.PartyName = _taskParam.KazuhaPartyName;
                         RunnerContext.Instance.ClearCombatScenes();
                         var cs = await RunnerContext.Instance.GetCombatScenes(_ct);
-                        picker = cs.SelectAvatar("枫原万叶") ?? cs.SelectAvatar("琴");
+                        picker = cs?.SelectAvatar("枫原万叶") ?? cs?.SelectAvatar("琴");
                     }
                 }
-                catch (Exception e)
+                catch (Exception e) when (!_ct.IsCancellationRequested)
                 {
                     Logger.LogWarning("切换队伍异常，跳过此步骤！{Msg}", e.Message);
                 }
@@ -715,10 +891,13 @@ public class AutoFightJsonTask : ISoloTask
 
             if (picker != null)
             {
+                kazuhaOrQinSelected = true;
                 InputHub.ReleaseAll();
 
                 if (picker.Name == "枫原万叶")
                 {
+                    if (!finalCdRead.IsCompleted && finalAttempt?.Name == picker.Name && ESkillCdTracker.IsCurrent(finalAttempt))
+                        await finalCdRead.WaitAsync(_ct);
                     var time = TimeSpan.FromSeconds(picker.GetSkillCdSeconds());
 
                     bool shouldSkip = lastFightName == picker.Name && time.TotalSeconds > 3;
@@ -731,10 +910,19 @@ public class AutoFightJsonTask : ISoloTask
                         {
                             await Delay(100, _ct);
                             await picker.WaitSkillCd(_ct);
-                            await SimulateHoldElementalSkillAsync(800, _ct);
+                            await SimulateHoldElementalSkillAsync(picker.Name, 800, _ct);
                             await SimulateMouseLeftClickLoopAsync(6, _ct);
                             await Delay(1500, _ct);
-                            picker.AfterUseSkill();
+                            var skillAttempt = ESkillCdTracker.Current(picker.Name);
+                            var cd = skillAttempt != null ? picker.AfterUseSkill(skillAttempt) : picker.AfterUseSkill();
+
+                            // 如果技能就绪（冷却时间为0），说明拾取动作失败，等待500ms后重试一次（同步 AutoFightTask 的 PR19 逻辑）
+                            if (cd <= 0)
+                            {
+                                await Delay(500, _ct);
+                                await SimulateHoldElementalSkillAsync(800, _ct);
+                                await SimulateMouseLeftClickLoopAsync(6, _ct);
+                            }
                         }
                     }
                     else
@@ -762,34 +950,9 @@ public class AutoFightJsonTask : ISoloTask
                             for (int i = 0; i < 2; i++)
                             {
                                 await picker.WaitSkillCd(_ct);
-                                foreach (var command in pickUpAction.CombatCommands)
-                                {
-                                    command.Execute(combatScenes);
-                                    Task.Run(() =>
-                                    {
-                                        if (Monitor.TryEnter(PickLock))
-                                        {
-                                            try
-                                            {
-                                                if (find)
-                                                {
-                                                    using (var imagePick = CaptureToRectArea())
-                                                    {
-                                                        if (imagePick.Find(AutoPickAssets.Get(imagePick, TaskContext.Instance().Config.AutoPickConfig.PickKey).PickRo).IsExist())
-                                                        {
-                                                            find = false;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            finally
-                                            {
-                                                Monitor.Exit(PickLock);
-                                            }
-                                        }
-                                    });
-                                }
-
+                                var (skillAttempt, retry) = await FightRunner.ExecuteJeanPickupAsync(
+                                    pickUpAction, combatScenes, find, _ct);
+                                find = retry;
                                 if (!find)
                                 {
                                     break;
@@ -798,7 +961,8 @@ public class AutoFightJsonTask : ISoloTask
                                 if (i == 0)
                                 {
                                     Logger.LogInformation("自动拾取；尝试再次执行 琴-长E 拾取");
-                                    picker.AfterUseSkill();
+                                    if (skillAttempt != null) picker.AfterUseSkill(skillAttempt);
+                                    else picker.AfterUseSkill();
                                 }
                                 else
                                 {
@@ -827,16 +991,138 @@ public class AutoFightJsonTask : ISoloTask
                         await RunnerContext.Instance.GetCombatScenes(_ct);
                     }
                 }
-                catch (Exception e)
+                catch (Exception e) when (!_ct.IsCancellationRequested)
                 {
                     Logger.LogWarning("恢复原队伍失败，跳过此步骤！{Msg}", e.Message);
                 }
             }
         }
 
-        if (_taskParam is { PickDropsAfterFightEnabled: true })
+        if (_taskParam is { PickDropsAfterFightEnabled: true } && !kazuhaOrQinSelected)
         {
             await new ScanPickTask().Start(_ct, _taskParam.PickDropsAfterFightSeconds);
+        }
+    }
+
+    /// <summary>
+    /// 战斗中回点：消费上一轮异步坐标快照结果
+    /// 上一轮获取成功且与战斗点距离超过触发距离时，立即重新截图二次确认，仍超则同步执行共用回点动作（阻塞战斗）；
+    /// 获取失败/回点失败或超时仅输出日志，不去七天神像，继续战斗
+    /// </summary>
+    private async Task CheckBackToFight(CancellationToken ct)
+    {
+        if (_taskParam.BackToFightDistance < 0 || AutoFightTask.FightWaypoint is null)
+        {
+            return;
+        }
+
+        if (_backToFightPositionTask is null || !_backToFightPositionTask.IsCompleted)
+        {
+            // 上一轮坐标尚未算出（或未启动），跳过本轮检测，下一轮再看上一轮结果
+            return;
+        }
+
+        try
+        {
+            var pos = await _backToFightPositionTask;
+            if (pos == new Point2f())
+            {
+                return; // 坐标识别失败，跳过本轮检测
+            }
+
+            var waypoint = AutoFightTask.FightWaypoint;
+            var distance = Navigation.GetDistance(waypoint, pos);
+            if (distance <= _taskParam.BackToFightDistance)
+            {
+                return; // 未超过回点触发距离
+            }
+
+            // 二次确认：立即重新截图再获取一次，避免同帧误判
+            using var reCapture = CaptureToRectArea();
+            var pos2 = GetPositionFromImage(reCapture, waypoint);
+            if (pos2 == new Point2f() || Navigation.GetDistance(waypoint, pos2) <= _taskParam.BackToFightDistance)
+            {
+                return;
+            }
+
+            Logger.LogInformation("战斗中回点，距离战斗点距离{Distance}", Math.Round(distance, 1));
+
+            // 同步执行共用回点动作（阻塞战斗循环）；失败/超时仅输出日志，不去七天神像，继续战斗
+            Avatar.BackToFightWaypoint(waypoint, _taskParam.BackToFightTimeoutMs, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "战斗中回点检测异常");
+        }
+        finally
+        {
+            _backToFightPositionTask.Dispose();
+            _backToFightPositionTask = null;
+        }
+    }
+
+    /// <summary>
+    /// 战斗中回点：本轮截图拷贝后启动异步坐标获取任务（后台线程使用拷贝的截图，不阻塞战斗循环，用后释放）
+    /// </summary>
+    private void StartBackToFightPositionTask(ImageRegion capture, CancellationToken ct)
+    {
+        if (_taskParam.BackToFightDistance < 0 || AutoFightTask.FightWaypoint is null)
+        {
+            return;
+        }
+        if (_backToFightPositionTask is not null && !_backToFightPositionTask.IsCompleted)
+        {
+            return; // 上一轮任务仍在运行，不重复启动
+        }
+
+        // 拷贝截图，后台任务只持有拷贝，主循环截图的释放不影响坐标识别
+        var snapshot = capture.SrcMat.Clone();
+        if (ct.IsCancellationRequested)
+        {
+            snapshot.Dispose();
+            return;
+        }
+
+        var waypoint = AutoFightTask.FightWaypoint;
+        // 不传 ct 给 Task.Run：取消只影响识别结果，保证 lambda 一定执行、snapshot 一定被释放，避免取消竞态泄漏
+        _backToFightPositionTask = Task.Run(() =>
+        {
+            if (ct.IsCancellationRequested)
+            {
+                snapshot.Dispose();
+                return default;
+            }
+
+            try
+            {
+                lock (Avatar.NavigationLock)
+                {
+                    // snapshot 由 ImageRegion 独占拥有并释放，避免双重释放
+                    using var imageRegion = new ImageRegion(snapshot, 0, 0);
+                    return Navigation.GetPositionStable(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "战斗中回点：坐标获取失败");
+                return default;
+            }
+        });
+    }
+
+    /// <summary>
+    /// 使用给定截图同步获取当前位置坐标（与异步快照共用 Navigation 互斥锁，避免并发读写识别状态）
+    /// 直接使用调用方持有的 ImageRegion，不包装外部 Mat，避免误释放调用方截图
+    /// </summary>
+    private static Point2f GetPositionFromImage(ImageRegion imageRegion, WaypointForTrack waypoint)
+    {
+        lock (Avatar.NavigationLock)
+        {
+            return Navigation.GetPositionStable(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
         }
     }
 

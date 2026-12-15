@@ -20,7 +20,6 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Job;
-using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Http;
@@ -40,6 +39,7 @@ using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Localization;
 using Microsoft.Win32;
 using Wpf.Ui;
 
@@ -109,13 +109,6 @@ public partial class CommonSettingsPageViewModel : ViewModel
 
     [ObservableProperty] private FrozenDictionary<string, string> _languageDict =
         new[] { "zh-Hans", "zh-Hant", "en", "ja", "ru", "it"  }
-            .ToFrozenDictionary(c => c, c => CultureInfoNameToKVPConverter.GetDisplayName(c));
-
-    /// <summary>
-    /// 游戏语言只列出游戏文本表支持的语言，与界面语言列表相互独立
-    /// </summary>
-    [ObservableProperty] private FrozenDictionary<string, string> _gameLanguageDict =
-        GameTextService.SupportedLanguages
             .ToFrozenDictionary(c => c, c => CultureInfoNameToKVPConverter.GetDisplayName(c));
 
     public string SelectedCountry
@@ -254,6 +247,92 @@ public partial class CommonSettingsPageViewModel : ViewModel
         }
 
         OnOverlayStyleChanged();
+    }
+
+    /// <summary>
+    /// 传送引擎卡片选项（仿"推理引擎设置"的卡片选择）。
+    /// </summary>
+    public IReadOnlyList<TeleportEngineOption> TeleportEngineOptions { get; } =
+    [
+        new(TeleportEngineKind.FastDrag, "茶包快速拖动传送",
+            "默认引擎。以拖动滑动方式在大地图上定位，速度快、对低帧率更宽容；参数在“茶包引擎设置”中单独保存。"),
+        new(TeleportEngineKind.Official, "莫版标准传送",
+            "以分段点击与缩放定位，稳定通用，并可选启用实验性传送增强；参数在“标准引擎设置”中单独保存，与茶包引擎互不影响。"),
+        new(TeleportEngineKind.Gemini, "基米传送（Gemini）",
+            "智能规划传送引擎。支持开图前小地图并行定位、耗时代价最短路规划、滚轮微调缩放与物理模型自适应跑道拖拽；参数独立保存。"),
+    ];
+
+    /// <summary>
+    /// 当前选中的传送引擎。与 TpConfig.TeleportEngine 双向同步，切换后立即生效。
+    /// </summary>
+    public TeleportEngineKind SelectedTeleportEngine
+    {
+        get => Config.TpConfig.TeleportEngine;
+        set
+        {
+            if (Config.TpConfig.TeleportEngine == value)
+            {
+                return;
+            }
+
+            Config.TpConfig.TeleportEngine = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// 供页面代码后置直接调用：按所选引擎打开对应的独立参数窗口。
+    /// </summary>
+    public void OnOpenTeleportEngineSettings(TeleportEngineOption? option)
+    {
+        switch (option?.Engine ?? Config.TpConfig.TeleportEngine)
+        {
+            case TeleportEngineKind.Official:
+                OnOpenTpOfficialSettings();
+                break;
+            case TeleportEngineKind.Gemini:
+                OnOpenTpGeminiSettings();
+                break;
+            default:
+                OnOpenTpFastDragSettings();
+                break;
+        }
+    }
+
+    [RelayCommand]
+    private void OnOpenTpGeminiSettings()
+    {
+        new TpGeminiSettingsWindow(Config.TpTaskGeminiConfig)
+        {
+            Owner = System.Windows.Application.Current.MainWindow
+        }.ShowDialog();
+
+        // 弹窗直接绑定配置对象，关闭后立即写盘，避免参数丢失
+        _configService.Save();
+    }
+
+    [RelayCommand]
+    private void OnOpenTpOfficialSettings()
+    {
+        new TpOfficialSettingsWindow(Config.TpConfig)
+        {
+            Owner = System.Windows.Application.Current.MainWindow
+        }.ShowDialog();
+
+        // 弹窗直接绑定配置对象，关闭后立即写盘，避免参数丢失
+        _configService.Save();
+    }
+
+    [RelayCommand]
+    private void OnOpenTpFastDragSettings()
+    {
+        new TpFastDragSettingsWindow(Config.TpTaskFastDragConfig)
+        {
+            Owner = System.Windows.Application.Current.MainWindow
+        }.ShowDialog();
+
+        // 弹窗直接绑定配置对象，关闭后立即写盘，避免参数丢失
+        _configService.Save();
     }
 
     [RelayCommand]
@@ -960,4 +1039,23 @@ public sealed class OverlayMetricSettingItem : ObservableObject
             _onChanged();
         }
     }
+}
+
+/// <summary>
+/// 传送引擎卡片选项，供设置页"大地图传送设置"中的引擎选择列表使用。
+/// </summary>
+public sealed class TeleportEngineOption : ObservableObject
+{
+    public TeleportEngineOption(TeleportEngineKind engine, string name, string description)
+    {
+        Engine = engine;
+        Name = name;
+        Description = description;
+    }
+
+    public TeleportEngineKind Engine { get; }
+
+    public string Name { get; }
+
+    public string Description { get; }
 }

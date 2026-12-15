@@ -34,6 +34,10 @@ public partial class PathingPartyConfig : ObservableObject
     // 是否启用自动拾取
     [ObservableProperty]
     private bool _autoPickEnabled = true;
+
+    // 是否启用拾够后提前结束节点动作（默认关闭，仅对带 pickup_target_count 的节点生效）
+    [ObservableProperty]
+    private bool _enablePickupTargetCount = false;
     // 切换到队伍的名称
     [ObservableProperty]
     private string _partyName = string.Empty;
@@ -121,6 +125,56 @@ public partial class PathingPartyConfig : ObservableObject
     [ObservableProperty]
     private int _useGadgetIntervalMs = 0;
 
+    /// <summary>
+    /// 动作执行完成后的等待时间（毫秒），默认 1000。
+    /// 战斗、简易策略、纳西妲收集、挖矿、钓鱼、退出重登等 action 执行完后统一等待该时长。
+    /// </summary>
+    [ObservableProperty]
+    private int _actionFinishedDelayMs = 1000;
+
+    /// <summary>
+    /// 传送到分段路径前序点位前的等待时间（毫秒），默认 1000。
+    /// 当上一个分段的最后点位不是传送/战斗/纳西妲收集/拾取周围时，传送前等待该时长。
+    /// </summary>
+    [ObservableProperty]
+    private int _teleportBeforeDelayMs = 1000;
+
+    /// <summary>
+    /// 到达目标点后的停顿时间（毫秒），默认 1000。
+    /// 精确接近（MoveCloseTo）结束后等待该时长再执行后续动作。
+    /// </summary>
+    [ObservableProperty]
+    private int _arriveTargetDelayMs = 1000;
+
+    /// <summary>
+    /// 途径点判定到达距离（米），默认 4。
+    /// 移动过程中与当前途径点的距离小于该值时，判定已到达该途径点。
+    /// </summary>
+    [ObservableProperty]
+    private double _waypointArriveDistance = 4;
+
+    /// <summary>
+    /// 目标点判定到达距离（米），默认 2。
+    /// 精确接近（MoveCloseTo）目标点过程中，与目标点的距离小于该值时判定到达。
+    /// </summary>
+    [ObservableProperty]
+    private double _targetArriveDistance = 2;
+
+    /// <summary>
+    /// run/dash 模式切换行走距离（米），默认 20。
+    /// 当前节点为 Run/Dash 模式时，与目标点的距离大于该值启用疾跑/冲刺，
+    /// 小于等于该值时松开冲刺键切换为行走。
+    /// </summary>
+    [ObservableProperty]
+    private double _runDashSwitchWalkDistance = 20;
+
+    /// <summary>
+    /// walk 模式触发冲刺距离（米），默认 20。
+    /// 普通行走模式下，与目标点的距离大于该值时自动触发短冲刺（配合自动冲刺开关）。
+    /// </summary>
+    [ObservableProperty]
+    private double _walkSprintDistance = 20;
+
     // 启用进入剧情自动脱离
     [ObservableProperty]
     private bool _autoSkipEnabled = true;
@@ -204,10 +258,10 @@ public partial class PathingPartyConfig : ObservableObject
     /// - 空选（""）：不进行赶路动作，仅普通跑图
     /// - 选择具体角色：仅使用该角色的赶路逻辑
     /// - 选择"自动"：优先使用行走位（MainAvatarIndex）角色跑图，行走位不支持赶路时，按支持列表顺序尝试使用队伍中其他角色
-    /// 支持的角色列表：玛薇卡、瓦雷莎、闲云、桑多涅、恰斯卡、流浪者、伊法、希诺宁、法尔伽、夜兰
+    /// 支持的角色列表：玛薇卡、闲云、桑多涅、恰斯卡、流浪者、伊法、希诺宁、法尔伽、夜兰
     /// </summary>
     [JsonIgnore]
-    public List<string> HurryOnAvatarList { get; } = ["","自动","玛薇卡","瓦雷莎","闲云","桑多涅","恰斯卡","流浪者","伊法","希诺宁","法尔伽","夜兰"];
+    public List<string> HurryOnAvatarList { get; } = ["","自动","玛薇卡","闲云","桑多涅","恰斯卡","流浪者","伊法","希诺宁","法尔伽","夜兰"];
 
     [JsonIgnore]
     public List<string> TravelModeList { get; } = ["精准靠近","连续赶路"];
@@ -217,7 +271,6 @@ public partial class PathingPartyConfig : ObservableObject
 
     /// <summary>
     /// 覆写赶路帧间隔（ms），默认 100。存在有效赶路角色时生效，有效范围 1-150，超出自动钳制。
-    /// 赶路角色为瓦雷莎时上限强制 50ms（夜魂疾冲的 E 窗口检测依赖高频帧，更大值不生效）。
     /// </summary>
     [ObservableProperty]
     private int _hurryOnFrameInterval = 100;

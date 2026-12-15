@@ -140,40 +140,37 @@ internal static class ChildSessionNativeMethods
 
     internal static uint? TryGetChildSessionId()
     {
-        TryGetChildSessionId(out var sessionId);
-        return sessionId;
+        return WTSGetChildSessionId(out var sessionId) && sessionId != NoChildSessionId
+            ? sessionId
+            : null;
     }
 
-    // 查询失败时无法判断会话归属，不能将其视为「连接前没有子会话」。
-    internal static bool TryGetChildSessionId(out uint? sessionId)
+    internal static uint? TerminateChildSession()
     {
-        sessionId = null;
-        if (!WTSGetChildSessionId(out var id))
-        {
-            return Marshal.GetLastPInvokeError() == ErrorNotFound;
-        }
-
-        sessionId = id == NoChildSessionId ? null : id;
-        return true;
+        return TerminateChildSession(wait: true);
     }
 
-    internal static uint? TerminateChildSession(uint expectedSessionId, bool wait)
+    internal static uint? TerminateChildSession(bool wait)
     {
-        if (!TryGetChildSessionId(out var childSessionId))
+        if (!WTSGetChildSessionId(out var childSessionId))
         {
             var error = Marshal.GetLastPInvokeError();
+            if (error == ErrorNotFound)
+            {
+                return null;
+            }
+
             throw new Win32Exception(
                 error,
                 $"无法取得 RDP Child Session ID（Win32 错误 {error}）");
         }
 
-        // 断开 RDP 到实际注销之间，其他程序可能已创建了新的子会话。
-        if (childSessionId != expectedSessionId)
+        if (childSessionId == NoChildSessionId)
         {
             return null;
         }
 
-        if (!WTSLogoffSession(CurrentServerHandle, expectedSessionId, wait))
+        if (!WTSLogoffSession(CurrentServerHandle, childSessionId, wait))
         {
             throw CreateLastWin32Exception($"无法注销 Child Session {childSessionId}");
         }

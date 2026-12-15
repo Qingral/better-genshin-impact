@@ -7,11 +7,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using BetterGenshinImpact.Core.Mask;
+using BetterGenshinImpact.Core.Recognition.Ncnn;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Monitor;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoSkip.Audio;
+using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.Music.Service;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
@@ -19,12 +21,13 @@ using BetterGenshinImpact.GameTask.Runtime.WebPage;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Helpers.Win32;
+using BetterGenshinImpact.Infrastructure.NetworkRecovery;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.Service.Instance;
-using BetterGenshinImpact.GameTask.I18n;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.Core.Script.Group.Preset;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notifier;
 using BetterGenshinImpact.View;
@@ -119,6 +122,8 @@ public partial class App : Application
                 // 配置和日志已经就绪，在任何推理服务或会话初始化前选定原生运行库。
                 all.HardwareAccelerationConfig ??= new();
                 var inferenceStartupStatus = InferenceRuntimeService.PrepareStartup(all.HardwareAccelerationConfig, InstanceBootstrap.Current.Context.IsRoot);
+                // ncnn 参数的越界修正、运行库校验与 shim 默认值对齐都在独立的 NcnnStartup 中完成（不改写用户开关）。
+                var ncnnStartupStatus = NcnnStartup.Prepare(all.HardwareAccelerationConfig.Ncnn);
                 // 只规范配置并绑定运行库；待验证状态在主窗口实际开始验证时才落盘。
                 configService.Save();
                 services.AddSingleton(inferenceStartupStatus);
@@ -138,17 +143,7 @@ public partial class App : Application
                 services.AddSingleton<HardwareAccelerationViewModelFactory>();
                 services.AddSingleton<IInferenceSettingsInteraction, InferenceSettingsInteraction>();
 
-                // 游戏语言只能是游戏文本表支持的语言；历史版本可选的 ja/ru 等没有游戏文本，识别会静默失效
-                if (!GameTextService.IsSupported(all.OtherConfig.GameCultureInfoName))
-                {
-                    Log.Warning("游戏语言 {GameLanguage} 没有对应的游戏文本，已重置为 {DefaultLanguage}，请在设置中确认游戏语言",
-                        all.OtherConfig.GameCultureInfoName, GameTextService.BaseLanguage);
-                    all.OtherConfig.GameCultureInfoName = GameTextService.BaseLanguage;
-                    configService.Save();
-                }
-
-                services.AddSingleton(GameTextService.Instance);
-
+                services.AddLocalization();
                 var i18nService = I18nService.Instance;
                 var uiLanguage = all.OtherConfig.UiCultureInfoName switch
                 {
@@ -188,6 +183,8 @@ public partial class App : Application
                 services.AddTransient<ChildSessionWindow>();
                 services.AddTransient<ChildSessionDiagnosticsWindowViewModel>();
                 services.AddTransient<ChildSessionDiagnosticsWindow>();
+                services.AddTransient<ConfigGroupPresetWindowViewModel>();
+                services.AddTransient<ConfigGroupPresetWindow>();
 
                 // Views
                 services.AddView<HomePage, HomePageViewModel>();
@@ -257,7 +254,16 @@ public partial class App : Application
                 services.AddSingleton<NotificationService>();
                 services.AddHostedService(sp => sp.GetRequiredService<NotificationService>());
                 services.AddSingleton<NotifierManager>();
+                services.AddSingleton<INetworkHealthProbe, PingNetworkHealthProbe>();
+                services.AddSingleton<INetworkPauseGate, NetworkPauseGate>();
+                services.AddSingleton<IRecoverySession, RecoverySession>();
+                services.AddSingleton<IPauseCoordinator, PauseCoordinator>();
+                services.AddSingleton<ILoginAdapter, GenshinLoginAdapter>();
+                services.AddSingleton<ILoginRecoveryStateMachine, LoginRecoveryStateMachine>();
+                services.AddSingleton<INetworkHealthMonitor, NetworkHealthMonitor>();
+                services.AddHostedService<NetworkHealthMonitorHostedService>();
                 services.AddSingleton<IScriptService, ScriptService>();
+                services.AddSingleton<ConfigGroupPresetService>();
                 services.AddSingleton<IMusicScoreParser, MusicScoreParser>();
                 services.AddSingleton<IMusicStateStore, MusicStateStore>();
                 services.AddSingleton<IInstrumentProfileService, InstrumentProfileService>();
@@ -340,6 +346,9 @@ public partial class App : Application
             {
                 await UrlProtocolHelper.RegisterAsync();
             }
+
+            // 后台预加载莫版匹配模板（bin 优先），避免阻塞启动 UI；加载日志随启动输出
+            await Task.Run(MojangMatch.Preload);
         }
         catch (Exception ex)
         {
@@ -389,41 +398,45 @@ public partial class App : Application
     /// </summary>
     protected override async void OnExit(ExitEventArgs e)
     {
-        base.OnExit(e);
-
-        ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭...");
-
-        // 写入防抖窗口内尚未落盘的配置改动
         try
         {
-            _host.Services.GetService<IConfigService>()?.Flush();
+            RunExitStep(TaskTriggerDispatcher.SignalExit);
+            NcnnShim.SignalExit();
+            RunExitStep(() => base.OnExit(e));
+            RunExitStep(() => ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭..."));
+            RunExitStep(() => _host.Services.GetService<IConfigService>()?.Flush());
+            RunExitStep(TaskTriggerDispatcher.DrainForExit);
+            RunExitStep(NcnnShim.DrainForExit);
+            RunExitStep(TempManager.CleanUp);
+
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<InferenceRuntimeService>().StopAsync());
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<OnnxRuntimeInstaller>().StopAsync());
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<InferenceModelDiagnostics>().StopAsync());
+            await StopSafelyAsync(() => _host.StopAsync());
         }
         catch (Exception ex)
         {
             Debug.WriteLine(ex);
         }
-
-        TempManager.CleanUp();
-
-        // BetterGI 先于游戏退出时，写回启动游戏前临时关闭的 Windows 自动 HDR
-        try
+        finally
         {
-            WindowsAutoHdrRegistryHelper.Restore();
+            RunExitStep(_host.Dispose);
+            NcnnShim.TryDestroyGpuInstance();
+            RunExitStep(Log.CloseAndFlush);
+            RunExitStep(ConsoleHelper.FreeConsoleWindow);
         }
-        catch (Exception ex)
-        {
-            Debug.WriteLine(ex);
-        }
+    }
 
-        await _host.Services.GetRequiredService<InferenceRuntimeService>().StopAsync();
-        await _host.Services.GetRequiredService<OnnxRuntimeInstaller>().StopAsync();
-        await _host.Services.GetRequiredService<InferenceModelDiagnostics>().StopAsync();
-        await _host.StopAsync();
-        _host.Dispose();
-        Log.CloseAndFlush();
+    private static void RunExitStep(Action step)
+    {
+        try { step(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
 
-        // 释放控制台窗口
-        ConsoleHelper.FreeConsoleWindow();
+    private static async Task StopSafelyAsync(Func<Task> stop)
+    {
+        try { await stop(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     /// <summary>
@@ -439,6 +452,15 @@ public partial class App : Application
 
         //非UI线程未捕获异常处理事件(例如自己创建的一个子线程)
         AppDomain.CurrentDomain.UnhandledException += CurrentDomainUnhandledException;
+
+        // async void OnExit 首次挂起后可能不再恢复，必须在 DLL 卸载前同步兜底。
+        NcnnShim.RegisterAppExitHandler(OnProcessExitDestroyNcnn);
+    }
+
+    private static void OnProcessExitDestroyNcnn(object? sender, EventArgs e)
+    {
+        RunExitStep(TaskTriggerDispatcher.StopForExit);
+        NcnnShim.TryDestroyGpuInstance();
     }
 
     private static void TaskSchedulerUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)

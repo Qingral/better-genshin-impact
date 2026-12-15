@@ -4,7 +4,7 @@ using BetterGenshinImpact.GameTask.Model;
 
 namespace BetterGenshinImpact.GameTask.AutoStygianOnslaught;
 
-public class AutoStygianOnslaughtParam:BaseTaskParam
+public class AutoStygianOnslaughtParam:BaseTaskParam<AutoStygianOnslaughtTask>
 {
    
     public int BossNum { get; set; }
@@ -49,11 +49,11 @@ public class AutoStygianOnslaughtParam:BaseTaskParam
         FightTeamName = config.FightTeamName;
         SetCombatStrategyPath(config.StrategyName);
     }
-    public AutoStygianOnslaughtParam() : base(null)
+    public AutoStygianOnslaughtParam() : base(null, null)
     {
         SetDefault();
     }
-    public AutoStygianOnslaughtParam(string combatScriptBagPath) : base(null)
+    public AutoStygianOnslaughtParam(string combatScriptBagPath) : base(null, null)
     {
         SetDefault();
         CombatScriptBagPath=combatScriptBagPath;

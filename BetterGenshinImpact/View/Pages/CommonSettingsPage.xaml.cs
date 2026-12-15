@@ -61,6 +61,18 @@ public partial class CommonSettingsPage : Page
         _hostWindow = null;
     }
 
+    /// <summary>
+    /// 传送引擎卡片上的"打开设置"按钮。
+    /// 直接调用 ViewModel，避免 DataTemplate 内 RelativeSource 绑定链路失效导致按钮无响应。
+    /// </summary>
+    private void OnOpenTeleportEngineSettingsClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: TeleportEngineOption option })
+        {
+            ViewModel.OnOpenTeleportEngineSettings(option);
+        }
+    }
+
     private bool CommitFocusedTextBox()
     {
         if (Keyboard.FocusedElement is not DependencyObject focusedElement || !IsInsideThisPage(focusedElement))

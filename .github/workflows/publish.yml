@@ -1,633 +1,180 @@
-name: BetterGI Publish
-run-name: "BetterGI ${{ inputs.version }}"
+name: Publish Release
+run-name: 发布 ${{ inputs.tag || inputs.version || github.ref_name }}
 
 on:
+  push:
+    tags:
+      - '*'
+      - '!assets-base'
   workflow_dispatch:
     inputs:
       version:
-        description: 'BetterGI Version (eg: 0.35.1, 0.36.5-alpha.1)'
+        description: '发布版本与 Tag（如 0.68+91wt2.7）'
         required: true
+        default: '0.68.0+91wt2.7'
         type: string
-      kachina-channel:
-        type: choice
-        description: 'Kachina Installer Channel'
-        required: true
-        default: 'release'
-        options:
-          - release
-          - dev
-      create-release:
-        type: boolean
-        description: '创建 GitHub Release 草稿'
-        required: true
+      tag:
+        description: '自定义 Release Tag（留空则与 version 相同）'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: '标记为预发布'
+        required: false
         default: false
-      upload-to-steambird:
         type: boolean
-        description: '上传到 Steambird'
-        required: true
+      use_assets_base:
+        description: '合入 assets-base Release 中的 assets-base.7z（如存在）'
+        required: false
         default: false
+        type: boolean
+      release_notes:
+        description: '更新说明（中文，可空，显示在 Release 正文顶部）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
-  # Add validation job to check version format
-  validate:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.set-version.outputs.version }}
-    steps:
-      - name: Set version from input or tag
-        id: set-version
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            # Validate manual input version format
-            if ! [[ "${{ github.event.inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-              echo "❌ 错误：版本格式必须符合语义化版本规范 (例如: 1.2.3, 1.2.3-alpha, 1.2.3+build.123)"
-              exit 1
-            fi
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "✨ 手动触发构建，版本号：${{ github.event.inputs.version }}"
-          else
-            # Extract version from tag name (remove 'v' prefix)
-            VERSION=${GITHUB_REF#refs/tags/v}
-            echo "version=${VERSION}" >> $GITHUB_OUTPUT
-            echo "🏷️ 从 tag 触发构建，版本号：${VERSION}"
-          fi
-
-  build_web_map_editor:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: huiyadanli/bettergi-map
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-      - run: npm install
-      - run: npm run build:single
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web_map_editor
-          path: dist/
-
-  build_web_scripts_list:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: zaodonganqi/bettergi-script-web
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
-      - run: npm install
-      - run: npm run build:single
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web_scripts_list
-          path: dist/
-  
-  build_dist:
+  build-and-release:
     runs-on: windows-latest
-    needs: [validate, build_web_map_editor, build_web_scripts_list]
     steps:
-      - uses: actions/checkout@v4
-      - name: 配置发布用 .NET SDK
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve tag and version
+        shell: pwsh
         run: |
-          @'
-          {
-            "sdk": {
-              "version": "8.0.428",
-              "rollForward": "disable"
-            }
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            [xml]$csproj = Get-Content "BetterGenshinImpact/BetterGenshinImpact.csproj" -Encoding UTF8
+            $csprojVer = ($csproj.Project.PropertyGroup.InformationalVersion | Where-Object { $_ } | Select-Object -First 1)
+            $ver = if ($csprojVer) { $csprojVer.Trim() } else { $tag.TrimStart('v', 'V') }
+          } else {
+            $ver = "${{ inputs.version }}".Trim()
+            if (-not $ver) { $ver = "0.68.0+91wt2.7" }
+            $customTag = "${{ inputs.tag }}".Trim()
+            $tag = if ($customTag) { $customTag } else { $ver }
           }
-          '@ | Set-Content -LiteralPath global.json -Encoding utf8
-      - uses: actions/setup-dotnet@v4
-      - name: 更新 csproj 文件版本号
-        run: |
-          $version = '${{ needs.validate.outputs.version }}'
-          (Get-Content BetterGenshinImpact/BetterGenshinImpact.csproj) -replace '<Version>.*</Version>', "<Version>$version</Version>" | Set-Content BetterGenshinImpact/BetterGenshinImpact.csproj
-      - name: 自动提交更改
-        if: github.repository_owner == 'babalae'
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "Update version to ${{ needs.validate.outputs.version }}"
-          branch: main
-          file_pattern: BetterGenshinImpact/BetterGenshinImpact.csproj
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: ${{ runner.os }}-nuget-${{ hashFiles('**/BetterGenshinImpact.csproj') }}
-          restore-keys: |
-            ${{ runner.os }}-nuget-
-      - name: 🛠️ Build application
-        run: |
-          dotnet --version
-          dotnet publish BetterGenshinImpact/BetterGenshinImpact.csproj -c Release -p:PublishProfile=FolderProfile -p:Version=${{ needs.validate.outputs.version }} -warnaserror:NETSDK1236
-      - name: 🧹 Clear & Move Files
-        run: |
-            $sourceDir = ".\BetterGenshinImpact\bin\x64\Release\net8.0-windows10.0.22621.0\publish\win-x64"
-            Get-ChildItem -Path $sourceDir -Recurse -Filter "*.lib" | Remove-Item -Force
-            Get-ChildItem -Path $sourceDir -Recurse -Filter "*ffmpeg*.dll" | Remove-Item -Force
-            Get-ChildItem -Path $sourceDir -Recurse -Filter "*.pdb" | Remove-Item -Force
-            New-Item -Path "dist/BetterGI" -ItemType Directory
-            xcopy "$sourceDir\*" ".\dist\BetterGI\" /E /H /I /Y
-      # 下载前面构建好的web内容
-      - uses: actions/download-artifact@v4
-        with:
-          name: web_map_editor
-          path: dist/BetterGI/Assets/Map/Editor
-      - uses: actions/download-artifact@v4
-        with:
-          name: web_scripts_list
-          path: dist/BetterGI/Assets/Web/ScriptRepo
-      # 下载构建 repo 的内容补充数据
-      - uses: actions/checkout@v4
-        with:
-          repository: babalae/bettergi-publish
-          path: publish
-      # - name: 🗜️ Extract Map
-      #   run: |
-      #       cd publish
-      #       # Extract zst files
-      #       Get-ChildItem -Filter *.zst | ForEach-Object {
-      #           if ($_.PSIsContainer -eq $false) {
-      #               $file = $_.Name
-      #               $output_file = "..\dist\BetterGI\Assets\Map\$($file -replace '.zst$', '')"
-      #               & zstd -d $file -o $output_file
-      #               Write-Host "$file -> $output_file"
-      #           }
-      #       }
-      #       # Extract zip files
-      #       Get-ChildItem -Filter *.zip | ForEach-Object {
-      #           if ($_.PSIsContainer -eq $false) {
-      #               $file = $_.FullName
-      #               $destination = "..\dist\BetterGI\Assets\Map"
-      #               Expand-Archive -Path $file -DestinationPath $destination -Force
-      #               Write-Host "$file -> $destination"
-      #           }
-      #       }
-      # 生成更新器
-      - name: 📥 Download kachina-builder release
-        if: ${{ github.event.inputs.kachina-channel == 'release' }}
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "YuehaiTeam/kachina-installer"
-          latest: true
-          fileName: "kachina-builder.exe"
-          
-      - name: 📥 Download kachina-builder dev
-        if: ${{ github.event.inputs.kachina-channel == 'dev' }}
-        uses: dawidd6/action-download-artifact@v8
-        with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
-          repo: "YuehaiTeam/kachina-installer"
-          workflow: "build.yml"
-          name: artifact
-          branch: main
-          event: push
-          workflow_conclusion: success
-      - name: 📦 Gen Updater by kachina-builder
-        run: |
-          cd dist
-          ..\kachina-builder.exe pack -c ..\Build\kachina.config.json -t ..\Build\kachina\left.webp --icon ..\Build\kachina\icon.ico -o BetterGI/BetterGI.update.exe
-      # 打包上传
-      - name: 📦 Generate archive
-        run: |
-          cd dist
-          7z a "BetterGI_v${{  needs.validate.outputs.version }}.7z" BetterGI -t7z -mx=5 -mf=BCJ2 -r -y
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BetterGI_7z
-          path: dist/BetterGI_*.7z
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Release Tag: $tag, Version: $ver"
 
-  build_installer:
-    runs-on: windows-latest
-    needs: [validate, build_dist]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: BetterGI_7z
-          path: dist
-      - name: Unpack BetterGI_*.7z
+      - name: Publish single-file x64
+        shell: pwsh
         run: |
-          cd dist
-          7z x "BetterGI_v${{ needs.validate.outputs.version }}.7z"
-      - name: 📥 Download kachina-builder release
-        if: ${{ github.event.inputs.kachina-channel == 'release' }}
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "YuehaiTeam/kachina-installer"
-          latest: true
-          fileName: "kachina-builder.exe"
-      - name: 📥 Download kachina-builder dev
-        if: ${{ github.event.inputs.kachina-channel == 'dev' }}
-        uses: dawidd6/action-download-artifact@v8
-        with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
-          repo: "YuehaiTeam/kachina-installer"
-          workflow: "build.yml"
-          name: artifact
-          branch: main
-          event: push
-          workflow_conclusion: success
-      - name: 📥 Download last release
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "babalae/better-genshin-impact"
-          latest: true
-          fileName: "BetterGI.Install.*.exe"
-          out-file-path: 'last'
-      - name: 📥 Get 2nd and 3rd release
-        id: release_tags
+          $outDir = "${{ github.workspace }}\publish_out\"
+          dotnet publish "BetterGenshinImpact/BetterGenshinImpact.csproj" `
+            -p:PublishProfile=FolderProfile `
+            -p:PublishDir="$outDir" `
+            -c Release `
+            -p:Platform=x64 `
+            -p:Deterministic=true `
+            -p:InformationalVersion="$env:APP_VERSION" `
+            -p:PathMap="${{ github.workspace }}\=/" `
+            --nologo
+
+      - name: Overlay optional assets-base.7z
+        if: ${{ inputs.use_assets_base == true }}
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $releasesUrl = "https://api.github.com/repos/babalae/better-genshin-impact/releases"
-          $headers = @{
-              "Authorization" = "Bearer $env:GITHUB_TOKEN"
-              "Accept" = "application/vnd.github.v3+json"
-          }
-          $releases = Invoke-RestMethod -Uri $releasesUrl -Headers $headers -Method Get
-          $validReleases = $releases | 
-          Where-Object { -not $_.draft -and -not $_.prerelease } |
-          Sort-Object { [DateTime]$_.published_at } -Descending
-          if ($validReleases.Count -lt 3) {
-              Write-Error "至少需要 3 个正式 Release（当前找到 $($validReleases.Count) 个）"
-              exit 1
-          }
-          "second_release_tag=$($validReleases[1].tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "third_release_tag=$($validReleases[2].tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
-      - name: 📥 Download 2nd last release
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "babalae/better-genshin-impact"
-          tag: ${{ steps.release_tags.outputs.second_release_tag }}
-          fileName: "BetterGI.Install.*.exe"
-          out-file-path: '2nd'
-      - name: 📥 Download 3rd last release
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "babalae/better-genshin-impact"
-          tag: ${{ steps.release_tags.outputs.third_release_tag }}
-          fileName: "BetterGI.Install.*.exe"
-          out-file-path: '3rd'
-      - name: 📦 Pack kachina-builder
-        run: |
-          cd dist
-          function Resolve-OldInstaller([string]$dir) {
-            $items = @(Get-ChildItem -Path $dir -Filter "BetterGI.Install.*.exe" -File)
-            if ($items.Count -ne 1) {
-              Write-Error "Expected exactly 1 BetterGI.Install.*.exe in $dir, found $($items.Count)"
-              exit 1
+          New-Item -ItemType Directory -Force "assets_tmp" | Out-Null
+          try {
+            gh release download assets-base -p "assets-base.7z" -D "assets_tmp"
+            if (Test-Path "assets_tmp\assets-base.7z") {
+              7z x -y -o"publish_out" "assets_tmp\assets-base.7z"
+              Write-Host "Extracted assets-base.7z into publish_out."
             }
-            return $items[0].FullName
+          } catch {
+            Write-Host "Notice: assets-base release or assets-base.7z not found, continuing with build output only."
           }
-          $lastExe = Resolve-OldInstaller "..\last"
-          $secondExe = Resolve-OldInstaller "..\2nd"
-          $thirdExe = Resolve-OldInstaller "..\3rd"
-          ..\kachina-builder.exe gen -j 6 -i BetterGI -m metadata.json -o hashed -r babalae/bettergi -t ${{ needs.validate.outputs.version }} --diff-vers $lastExe --diff-vers $secondExe --diff-vers $thirdExe --diff-ignore "*.png" --diff-ignore "*.webp" --diff-ignore "*.jpg" --diff-ignore "*.jpeg" -u .\BetterGI\BetterGI.update.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ..\kachina-builder.exe pack -c ..\Build\kachina.config.json -t ..\Build\kachina\left.webp --icon ..\Build\kachina\icon.ico -m metadata.json -d hashed -o BetterGI.Install.${{ needs.validate.outputs.version }}.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: ✂️ Split installer for DFS2
-        run: |
-          cd dist
-          ..\kachina-builder.exe split -i BetterGI.Install.${{ needs.validate.outputs.version }}.exe -o split -n v${{ needs.validate.outputs.version }}
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BetterGI_Install
-          path: dist/BetterGI.Install.*.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BetterGI_OnlineInst
-          path: dist/BetterGI/BetterGI.update.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BetterGI_Split
-          path: dist/split
 
-  build_setup:
-    runs-on: windows-latest
-    needs: [validate, build_dist]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: BetterGI_7z
-          path: dist
-      - name: Unpack BetterGI_*.7z & Repack
+      - name: Clean runtime and sensitive artifacts
+        shell: pwsh
         run: |
-          cd dist
-          7z x "BetterGI_v${{ needs.validate.outputs.version }}.7z"
-          cd BetterGI
-          7z a -t7z "..\..\publish.7z" *
-      - name: 📥 Download MicaSetup
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "lemutec/MicaSetup"
-          # v2.5.7 打包自定义许可证时会引用已删除的多语言资源。
-          tag: "v2.5.6"
-          fileName: "MicaSetup_v2.5.6.7z"
-      - name: 📦 Pack MicaSetup
-        run: |
-          $archiveFiles = Get-ChildItem -Path . -Filter "MicaSetup_v*.7z"
-          foreach ($archive in $archiveFiles) {
-              & 7z x $archive.FullName
+          $removeTargets = @(
+            "publish_out\User\config.json",
+            "publish_out\log",
+            "publish_out\Cache",
+            "publish_out\WebView2Data"
+          )
+          foreach ($t in $removeTargets) {
+            if (Test-Path $t) { Remove-Item -Recurse -Force $t }
           }
-          Copy-Item -Path "Build\micasetup.json" -Destination "."
-          Copy-Item -Path "Build\micasetup" -Destination "." -Recurse -Force
-          .\makemica.exe micasetup.json
-          ren BetterGI_Setup.exe BetterGI_Setup_v${{ needs.validate.outputs.version }}.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: BetterGI_Setup
-          path: BetterGI_Setup*.exe
+          Get-ChildItem -Path "publish_out" -Filter "*.pdb" -File -ErrorAction SilentlyContinue | Remove-Item -Force
 
-  # 创建 GitHub Release
-  create_release:
-    if: github.event.inputs.create-release == 'true'
-    needs: [validate, build_dist, build_installer]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
+      - name: 验证随包资产完整性
+        shell: pwsh
+        run: |
+          $shimOk = (Test-Path "publish_out\ncnn_shim.dll") -or (Test-Path "publish_out\runtimes\win-x64\native\ncnn_shim.dll")
+          if (-not $shimOk) { throw "缺少 ncnn_shim.dll" }
+          $required = @(
+            "publish_out\BetterGI.exe",
+            "publish_out\Assets\Model\PaddleOCR\Ncnn\det_dyn.param",
+            "publish_out\Assets\Model\PaddleOCR\Ncnn\rec_dyn.bin",
+            "publish_out\Assets\Model\World\Ncnn\bgi_world.bin",
+            "publish_out\Assets\Map\Editor\index.html",
+            "publish_out\Assets\Web\ScriptRepo\index.html",
+            "publish_out\Assets\Map\Teyvat",
+            "publish_out\Assets\Map\SeaOfBygoneEras",
+            "publish_out\GameTask\AutoPick\Assets\莫版模板.bin"
+          )
+          $missing = $required | Where-Object { -not (Test-Path $_) }
+          if ($missing) { throw "缺少关键资产：`n$($missing -join "`n")" }
+          $count = (Get-ChildItem publish_out -Recurse -File).Count
+          Write-Host "资产检查通过，共 $count 个文件"
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+      - name: Pack 7z
+        shell: pwsh
+        run: |
+          $zipName = "BetterGI_v${env:APP_VERSION}.7z"
+          7z a -t7z -mx=5 $zipName ".\publish_out\*"
+
+      - name: Build release body
+        shell: pwsh
+        env:
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $notes = if ($env:INPUT_RELEASE_NOTES) { $env:INPUT_RELEASE_NOTES.Trim() } else { "" }
+          if (-not $notes -and "${{ github.ref_type }}" -eq "tag" -and $env:RELEASE_TAG) {
+            git fetch --force origin "refs/tags/$($env:RELEASE_TAG):refs/tags/$($env:RELEASE_TAG)" 2>$null
+            $tagType = (git for-each-ref --format="%(objecttype)" "refs/tags/$($env:RELEASE_TAG)" 2>$null | Select-Object -First 1)
+            if ($tagType -eq "tag") {
+              $raw = git -c i18n.logOutputEncoding=utf-8 for-each-ref --format="%(contents)" "refs/tags/$($env:RELEASE_TAG)" 2>$null
+              if ($raw) {
+                $notes = ($raw -join "`n").Trim()
+              }
+            }
+          }
+          $meta = @"
+          构建来源：[Actions #${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+          源提交：`${{ github.sha }}`。附件与该构建原始产物一致。
+          "@
+          if ($notes) {
+            $body = "$notes`n`n---`n`n$meta"
+          } else {
+            $body = $meta
+          }
+          $body | Set-Content -Path "release_body.md" -Encoding UTF8
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.validate.outputs.version }}
-          name: BetterGI v${{ needs.validate.outputs.version }}
-          draft: true
-          prerelease: ${{ contains(needs.validate.outputs.version, '-') }}
-          fail_on_unmatched_files: true
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: BetterGI v${{ env.APP_VERSION }}
+          prerelease: ${{ inputs.prerelease || false }}
+          generate_release_notes: false
+          body_path: release_body.md
           files: |
-            artifacts/BetterGI_7z/*.7z
-            artifacts/BetterGI_Install/*.exe
-
-  mirrorchyan_uploading:
-    if: github.repository_owner == 'babalae' && contains(needs.validate.outputs.version, '-')
-    needs: [validate, build_dist, build_installer]
-    runs-on: windows-latest
-    steps:
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: downloads
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      
-      - name: 📥 Download kachina-builder release
-        if: ${{ github.event.inputs.kachina-channel == 'release' }}
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: "YuehaiTeam/kachina-installer"
-          latest: true
-          fileName: "kachina-builder.exe"
-      - name: 📥 Download kachina-builder dev
-        if: ${{ github.event.inputs.kachina-channel == 'dev' }}
-        uses: dawidd6/action-download-artifact@v8
-        with:
-          github_token: ${{secrets.GITHUB_TOKEN}}
-          repo: "YuehaiTeam/kachina-installer"
-          workflow: "build.yml"
-          name: artifact
-          branch: main
-          event: push
-          workflow_conclusion: success
-
-      - name: Embed Dotnet and VCRedist
-        shell: bash
-        run: |
-          # dotnet
-          VERSION_URL="https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/8.0/latest.version"
-          VERSION=$(curl -fsSL "$VERSION_URL" | tr -d '\r\n')
-          if [ -z "$VERSION" ]; then
-              echo "Cannot get the latest version from $VERSION_URL"
-              exit 1
-          fi
-          INSTALLER_URL="https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/${VERSION}/windowsdesktop-runtime-${VERSION}-win-x64.exe"
-          OUTPUT="windowsdesktop-runtime-${VERSION}-win-x64.exe"
-          echo "Downloading Windows Desktop Runtime version $VERSION from $INSTALLER_URL"
-          curl -fSL -o "$OUTPUT" "$INSTALLER_URL"
-          # vcredist
-          echo "Downloading VCRedist"
-          curl -fSL -o "vc_redist.x64.exe" "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-          # embed
-          echo "Embedding runtimes"
-          ./kachina-builder.exe append -o  ./downloads/BetterGI_Install/BetterGI.Install.*.exe -f "$OUTPUT" -n "Microsoft.DotNet.DesktopRuntime.8" -f "vc_redist.x64.exe" -n "Microsoft.VCRedist.2015+.x64"
-          ./kachina-builder.exe extract -i ./downloads/BetterGI_Install/BetterGI.Install.*.exe -f ./metadata.json -n "\0META"
-      - name: Extract 7z and create zip
-        shell: bash
-        run: |
-          choco install wget --no-progress 
-          7z a -tzip BetterGI.Install.${{ needs.validate.outputs.version }}.zip ./downloads/BetterGI_Install/BetterGI.Install.${{ needs.validate.outputs.version }}.exe -mx=1 -r -y
-          cd downloads/BetterGI_7z
-          7z x BetterGI_v*.7z -oun7z
-          mv ../../metadata.json ./un7z/BetterGI/.metadata.json
-          cd un7z
-          7z a -tzip ../BetterGI.zip ./BetterGI -mx=5 -r -y
-          
-      - name: Upload Zip
-        uses: MirrorChyan/uploading-action@v1
-        with:
-          filetype: local
-          mirrorchyan_rid: BGI
-          filename: "downloads/BetterGI_7z/BetterGI.zip"
-          version_name: ${{ needs.validate.outputs.version }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-          os: win
-          arch: x64
-      
-      - name: Upload Install.exe
-        uses: MirrorChyan/uploading-action@v1
-        with:
-          filetype: local
-          mirrorchyan_rid: BGI
-          filename: "BetterGI.Install.${{ needs.validate.outputs.version }}.zip"
-          version_name: ${{ needs.validate.outputs.version }}
-          upload_token: ${{ secrets.MirrorChyanUploadToken }}
-
-  cnb_uploading:
-    if: github.repository_owner == 'babalae' && false
-    needs: [validate, build_dist, build_installer]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.x'
-      
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r .github/workflows/requirements.txt
-  
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-  
-      - name: Prepare files for upload
-        run: |
-          mkdir -p upload_files
-          # 只复制 7z 文件和 Install.exe 文件
-          find artifacts -name "*.7z" -exec cp {} upload_files/ \;
-          find artifacts -name "BetterGI.Install.*.exe" -exec cp {} upload_files/ \;
-          echo "📦 准备上传的文件:"
-          ls -la upload_files/
-  
-      - name: Copy CNB uploader script
-        run: |
-          # 复制 CNB 上传脚本到当前目录
-          cp .github/workflows/cnb_release.py ./cnb_release.py
-  
-      - name: Upload to CNB
-        env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-          VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          # 生成文件列表数组
-          FILE_LIST=""
-          for file in upload_files/*; do
-            if [ -f "$file" ]; then
-              if [ -n "$FILE_LIST" ]; then
-                FILE_LIST="$FILE_LIST,"
-              fi
-              FILE_LIST="$FILE_LIST\"$file\""
-            fi
-          done
-          
-          # 判断是否为预发布版本
-          if [[ "$VERSION" == *"-"* ]]; then
-            IS_PRERELEASE="true"
-            MAKE_LATEST="false"
-          else
-            IS_PRERELEASE="false"
-            MAKE_LATEST="true"
-          fi
-          
-          # 创建 JSON 配置
-          cat > cnb_config.json << EOF
-          {
-            "token": "$CNB_TOKEN",
-            "project_path": "bettergi/better-genshin-impact",
-            "base_url": "https://api.cnb.cool",
-            "overwrite": true,
-            "release_data": {
-              "tag_name": "v$VERSION",
-              "name": "BetterGI v$VERSION",
-              "body": "BetterGI v$VERSION 自动发布",
-              "draft": false,
-              "prerelease": $IS_PRERELEASE,
-              "target_commitish": "main",
-              "make_latest": "$MAKE_LATEST"
-            },
-            "asset_files": [
-              $FILE_LIST
-            ]
-          }
-          EOF
-          
-          # 检查配置文件内容
-          echo "📋 CNB 配置内容:"
-          cat cnb_config.json
-          
-          # 验证 JSON 格式
-          python -c "import json; print('✅ JSON 格式验证通过'); json.load(open('cnb_config.json'))"
-          
-          # 执行上传
-          python cnb_release.py cnb_config.json
-
-  cnb_trigger:
-    if: github.repository_owner == 'babalae'
-    needs: [validate, build_dist, build_installer]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Set up Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.x'
-      
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r .github/workflows/requirements.txt
-      
-      - name: Trigger CNB Build
-        env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-        run: |
-          python .github/workflows/cnb_trigger.py "$CNB_TOKEN" --runid ${{ github.run_id }}
-
-  upload_to_steambird:
-    if: ${{ inputs.upload-to-steambird && github.repository_owner == 'babalae' }}
-    needs: [validate, build_dist, build_installer]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: BetterGI_Split
-          path: artifacts/BetterGI_Split
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: actions/download-artifact@v4
-        if: ${{ !contains(needs.validate.outputs.version, '-') }}
-        with:
-          name: BetterGI_Install
-          path: artifacts/BetterGI_Install
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepare files for upload
-        run: |
-          set -e
-          echo "✂️ 准备上传的分片清单与 CAS 块:"
-          ls -la artifacts/BetterGI_Split/
-          echo "CAS blocks: $(find artifacts/BetterGI_Split/cas -maxdepth 1 -type f | wc -l)"
-          if [ "${{ contains(needs.validate.outputs.version, '-') }}" != "true" ]; then
-            echo "📦 准备上传的安装包:"
-            ls -la artifacts/BetterGI_Install/
-          fi
-
-      - name: Upload to Steambird
-        env:
-          TUS_USER: "bgi"
-          TUS_PASS: ${{ secrets.TUS_PASS }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          IS_PRERELEASE: ${{ contains(needs.validate.outputs.version, '-') }}
-        run: |
-          set -e
-          if [ -z "$TUS_PASS" ]; then
-            echo "❌ TUS_PASS secret is empty"
-            exit 1
-          fi
-          if [ ! -d "artifacts/BetterGI_Split/cas" ] || [ ! -f "artifacts/BetterGI_Split/v${VERSION}.json" ]; then
-            echo "❌ Expected DFS2 split artifacts missing (cas/ or v${VERSION}.json)"
-            exit 1
-          fi
-          if [ "$IS_PRERELEASE" != "true" ] && [ ! -f "artifacts/BetterGI_Install/BetterGI.Install.${VERSION}.exe" ]; then
-            echo "❌ Expected installer missing: artifacts/BetterGI_Install/BetterGI.Install.${VERSION}.exe"
-            exit 1
-          fi
-          if ! command -v rclone >/dev/null 2>&1; then
-            curl -fsSL https://rclone.org/install.sh | sudo bash
-          fi
-          export RCLONE_WEBDAV_URL="https://uploads.steambird.pub/dav/bgi/"
-          export RCLONE_WEBDAV_VENDOR="infinitescale"
-          export RCLONE_WEBDAV_USER="$TUS_USER"
-          export RCLONE_WEBDAV_PASS="$(rclone obscure "$TUS_PASS")"
-          rclone copy artifacts/BetterGI_Split/cas/ :webdav:/cas/ --ignore-existing --transfers=4 --stats-one-line -v
-          rclone copy artifacts/BetterGI_Split/ :webdav:/ --include "v${VERSION}.json" --max-depth 1 --checksum --transfers=4 --stats-one-line -v
-          if [ "$IS_PRERELEASE" != "true" ]; then
-            rclone copy artifacts/BetterGI_Install/ :webdav:/ --include "BetterGI.Install.${VERSION}.exe" --max-depth 1 --checksum --transfers=4 --stats-one-line -v
-          fi
-
+            BetterGI_v${{ env.APP_VERSION }}.7z

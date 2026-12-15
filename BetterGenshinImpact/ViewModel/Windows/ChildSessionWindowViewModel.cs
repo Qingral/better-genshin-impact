@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
@@ -115,13 +114,6 @@ public partial class ChildSessionWindowViewModel : ViewModel
     [ObservableProperty]
     private InfoBarSeverity _notificationSeverity = InfoBarSeverity.Informational;
 
-    /// <summary>
-    /// 当前通知是否附带“诊断与修复”入口。只跟随单条通知，
-    /// 避免连接失败后其他无关通知（如静音、游戏鼠标切换）也显示诊断按钮。
-    /// </summary>
-    [ObservableProperty]
-    private bool _isNotificationDiagnosticsVisible;
-
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ToggleSendSystemShortcutsToRemoteCommand))]
     private bool _isSystemShortcutsReconnectPending;
@@ -129,10 +121,6 @@ public partial class ChildSessionWindowViewModel : ViewModel
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ToggleAudioMutedCommand))]
     private bool _isAudioReconnectPending;
-
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ClearSavedCredentialCommand))]
-    private bool _hasSavedCredential;
 
     public bool IsDefaultResolutionSelected => true;
 
@@ -165,7 +153,7 @@ public partial class ChildSessionWindowViewModel : ViewModel
         ? SmallWindowWidth
         : DefaultWindowWidth;
 
-    public bool HasActiveOwnedChildSession() => _childSessionService.HasActiveOwnedChildSession();
+    public bool HasChildSession => _childSessionService.ChildSessionId is not null;
 
     public bool IsSessionInteractionEnabled => !IsSessionClosing;
 
@@ -181,7 +169,6 @@ public partial class ChildSessionWindowViewModel : ViewModel
         _sendSystemShortcutsToRemote = _childSessionService.SendSystemShortcutsToRemote;
         _isGameMouseModeEnabled = _childSessionService.IsGameMouseModeEnabled;
         _isAudioMuted = _childSessionService.AudioMuted;
-        _hasSavedCredential = _childSessionService.HasSavedCredential;
         _notificationTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromSeconds(5)
@@ -476,69 +463,6 @@ public partial class ChildSessionWindowViewModel : ViewModel
         await ExecuteAsync(() => _childSessionService.LaunchExecutableAsync(executablePath));
     }
 
-    /// <summary>
-    /// 部分电脑（如使用 PIN 登录）每次连接桌面分身都要求输入密码，
-    /// 这里让用户输入一次，保存到 Windows 凭据管理器后自动登录。
-    /// </summary>
-    [RelayCommand]
-    private void SaveCredential()
-    {
-        try
-        {
-            var owner = Application.Current.Windows.OfType<ChildSessionWindow>().FirstOrDefault()
-                        ?? Application.Current.MainWindow;
-            var ownerHandle = owner is null ? IntPtr.Zero : new WindowInteropHelper(owner).Handle;
-            var credential = ChildSessionCredentialStore.Prompt(
-                ownerHandle,
-                ChildSessionCredentialStore.GetDefaultUserName());
-            if (credential is null)
-            {
-                return;
-            }
-
-            if (string.IsNullOrWhiteSpace(credential.UserName)
-                || string.IsNullOrEmpty(credential.Password))
-            {
-                ShowNotification(
-                    "未保存登录密码",
-                    "用户名和密码都不能为空。",
-                    InfoBarSeverity.Warning);
-                return;
-            }
-
-            _childSessionService.SaveCredential(credential);
-            ShowNotification(
-                "登录密码已保存",
-                IsRdpConnected
-                    ? "下次连接桌面分身时将自动登录，无需再输入密码。"
-                    : "连接桌面分身时将自动登录，无需再输入密码。",
-                InfoBarSeverity.Success);
-        }
-        catch (Exception exception)
-        {
-            ShowError(exception);
-        }
-        finally
-        {
-            HasSavedCredential = _childSessionService.HasSavedCredential;
-            UpdateConnectionStatus();
-        }
-    }
-
-    [RelayCommand(CanExecute = nameof(HasSavedCredential))]
-    private void ClearSavedCredential()
-    {
-        if (Execute(_childSessionService.ClearSavedCredential))
-        {
-            ShowNotification(
-                "已清除登录密码",
-                "之后连接桌面分身将使用系统默认的登录方式。",
-                InfoBarSeverity.Informational);
-        }
-
-        HasSavedCredential = _childSessionService.HasSavedCredential;
-    }
-
     [RelayCommand]
     private void ToggleTopmost()
     {
@@ -669,8 +593,7 @@ public partial class ChildSessionWindowViewModel : ViewModel
                     "RDP 连接失败",
                     e.Message,
                     InfoBarSeverity.Error,
-                    TimeSpan.FromSeconds(10),
-                    showDiagnostics: true);
+                    TimeSpan.FromSeconds(10));
 
                 // 失败原因往往在环境里（服务被禁用、被补丁接管等），
                 // 提供诊断按钮，让用户主动检查，无需自己翻日志。
@@ -717,14 +640,12 @@ public partial class ChildSessionWindowViewModel : ViewModel
         string title,
         string message,
         InfoBarSeverity severity,
-        TimeSpan? duration = null,
-        bool showDiagnostics = false)
+        TimeSpan? duration = null)
     {
         _notificationTimer.Stop();
         NotificationTitle = title;
         NotificationMessage = message;
         NotificationSeverity = severity;
-        IsNotificationDiagnosticsVisible = showDiagnostics;
         IsNotificationOpen = true;
         _notificationTimer.Interval = duration ?? TimeSpan.FromSeconds(5);
         _notificationTimer.Start();
@@ -748,7 +669,6 @@ public partial class ChildSessionWindowViewModel : ViewModel
         IsGameMouseModeEnabled = _childSessionService.IsGameMouseModeEnabled;
         IsWatchModeEnabled = _childSessionService.WatchModeEnabled;
         IsAudioMuted = _childSessionService.AudioMuted;
-        HasSavedCredential = _childSessionService.HasSavedCredential;
         IsRdpConnected = connectedState == 1;
         IsConnectionPromptVisible = IsSessionClosing || connectedState == 0 && !_startRequested;
 
@@ -762,6 +682,7 @@ public partial class ChildSessionWindowViewModel : ViewModel
                 ? "正在确认桌面分身会话已注销"
                 : $"正在注销桌面分身会话 {childSessionId.Value}";
             ConnectionStatusToolTip = "关闭期间已暂停桌面分身操作，完成后窗口会自动隐藏。";
+            OnPropertyChanged(nameof(HasChildSession));
             return;
         }
 
@@ -802,6 +723,7 @@ public partial class ChildSessionWindowViewModel : ViewModel
             ? "桌面分身会话未创建"
             : $"桌面分身会话 {childSessionId.Value}";
         ConnectionStatusToolTip = _childSessionService.StatusText;
+        OnPropertyChanged(nameof(HasChildSession));
     }
 
     private static void ShowError(Exception exception)

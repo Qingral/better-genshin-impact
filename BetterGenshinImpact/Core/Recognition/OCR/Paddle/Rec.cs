@@ -17,7 +17,7 @@ public class Rec(
     IReadOnlyList<string> labels,
     OcrVersionConfig config,
     BgiOnnxSessionFactory bgiOnnxFactory)
-    : IDisposable
+    : IOcrRecognizer
 {
     private readonly object _sessionLock = new();
     private readonly InferenceSession _session = bgiOnnxFactory.CreateInferenceSession(model, true);

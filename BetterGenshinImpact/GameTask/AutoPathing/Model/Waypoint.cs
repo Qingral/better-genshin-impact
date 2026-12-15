@@ -56,6 +56,10 @@ public class Waypoint
     public string? Action { get; set; }
     
     public string? ActionParams { get; set; }
+
+    [JsonPropertyName("pickup_target_count")]
+    [JsonConverter(typeof(PickupTargetCountConverter))]
+    public PickupTarget? PickupTargetCount { get; set; }
     
     /// <summary>
     /// 怪物、特产

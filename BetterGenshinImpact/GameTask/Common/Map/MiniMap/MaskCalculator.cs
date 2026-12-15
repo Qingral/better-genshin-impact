@@ -13,7 +13,7 @@ public class MaskCalculator : IDisposable
     private readonly Mat _radius = new Mat();
     private readonly Mat _angle = new Mat();
     private readonly Mat _sectorMask = new Mat(Size, Size, MatType.CV_8UC3);
-    private readonly Mat _circleMask = Mat.Zeros(Size, Size, MatType.CV_8UC1);
+    private readonly Mat _circleMask = new Mat(Size, Size, MatType.CV_8UC1, Scalar.All(0));
     private readonly Mat _kernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(5, 5));
     private readonly Mat _outMatF = new Mat(Size, Size, MatType.CV_32FC3);
     private readonly Mat _outMask = new Mat(Size, Size, MatType.CV_8UC1);
@@ -52,23 +52,58 @@ public class MaskCalculator : IDisposable
 
     public (Mat, Mat) Process1(Mat bgrMat)
     {
-        bgrMat = bgrMat[new Rect((bgrMat.Width - Size) / 2, (bgrMat.Width - Size) / 2, Size, Size)];
-        bgrMat.ConvertTo(_outMatF, MatType.CV_32FC3);
-        CreateIconMask(bgrMat);
-        return (bgrMat, _outMask);
+        return Process1(bgrMat, recoverBrightTerrain: false);
+    }
+
+    /// <summary>生成图标掩膜，按需保留被整片误判为图标的浅色地形。</summary>
+    internal (Mat, Mat) Process1(Mat bgrMat, bool recoverBrightTerrain)
+    {
+        var crop = new Mat(bgrMat, new Rect((bgrMat.Width - Size) / 2, (bgrMat.Width - Size) / 2, Size, Size));
+        try
+        {
+            crop.ConvertTo(_outMatF, MatType.CV_32FC3);
+            CreateIconMask(crop);
+            if (recoverBrightTerrain && Cv2.CountNonZero(_outMask) > Size * Size * 0.60f)
+            {
+                RecoverBrightTerrain(crop);
+            }
+            return (crop, _outMask);
+        }
+        catch
+        {
+            crop.Dispose();
+            throw;
+        }
     }
 
     public (Mat, Mat) Process2(float angle)
     {
-        CreatSectorMask((int)Math.Round(angle));
-        ApplyMask(_outMatF, _sectorMask, new Scalar(255.0f, 255.0f, 255.0f));
+        return Process2((float?)angle);
+    }
+
+    /// <summary>补偿暗化，有可靠视角时才对扇形去白。</summary>
+    public (Mat, Mat) Process2(float? angle)
+    {
+        if (angle is float direction)
+        {
+            CreatSectorMask((int)Math.Round(direction));
+            ApplyMask(_outMatF, _sectorMask, new Scalar(255.0f, 255.0f, 255.0f));
+        }
         ApplyMask(_outMatF, _alphaMask1, new Scalar(0.0f, 0.0f, 0.0f));
         var outMat = new Mat();
-        _outMatF.ConvertTo(outMat, MatType.CV_8UC3);
-        Cv2.BitwiseNot(_outMask, _outMask);
-        CreatBgMask(outMat);
-        Cv2.BitwiseAnd(_circleMask, _outMask, _outMask);
-        return (outMat, _outMask.Clone());
+        try
+        {
+            _outMatF.ConvertTo(outMat, MatType.CV_8UC3);
+            Cv2.BitwiseNot(_outMask, _outMask);
+            CreatBgMask(outMat);
+            Cv2.BitwiseAnd(_circleMask, _outMask, _outMask);
+            return (outMat, _outMask.Clone());
+        }
+        catch
+        {
+            outMat.Dispose();
+            throw;
+        }
     }
 
     private void CreatSectorMask(int angle)
@@ -80,7 +115,7 @@ public class MaskCalculator : IDisposable
     private void CreatBgMask(Mat bgrMat)
     {
         using var temp = new Mat();
-        using var morphologyKernel = Mat.Ones(2, 2, MatType.CV_8UC1);
+        using var morphologyKernel = new Mat(2, 2, MatType.CV_8UC1, Scalar.All(1));
         Cv2.InRange(bgrMat, new Scalar(165, 165, 55), new Scalar(180, 180, 75), temp);
         Cv2.MorphologyEx(temp, temp, MorphTypes.Open, morphologyKernel);
         if (Cv2.CountNonZero(temp) == 0)
@@ -119,6 +154,18 @@ public class MaskCalculator : IDisposable
         Cv2.Threshold(cmax, _outMask, 200, 255, ThresholdTypes.Binary);
         Cv2.Dilate(_outMask, _outMask, _kernel);
         Cv2.MorphologyEx(_outMask, _outMask, MorphTypes.Close, _kernel);
+    }
+
+    /// <summary>恢复大块浅色地形的有效像素，保留饱和白图标及其边缘。</summary>
+    private void RecoverBrightTerrain(Mat bgrMat)
+    {
+        using var bright = new Mat();
+        using var broadKernel = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(15, 15));
+        Cv2.InRange(bgrMat, Scalar.All(185), Scalar.All(250), bright);
+        Cv2.MorphologyEx(bright, bright, MorphTypes.Open, broadKernel);
+        Cv2.Erode(bright, bright, _kernel);
+        Cv2.BitwiseNot(bright, bright);
+        Cv2.BitwiseAnd(_outMask, bright, _outMask);
     }
 
     private unsafe void CalculateMinDist(Mat mask, byte[] minDist)

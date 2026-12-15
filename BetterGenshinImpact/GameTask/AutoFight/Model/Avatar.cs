@@ -23,6 +23,7 @@ using BetterGenshinImpact.GameTask.AutoFight.Assets;
 using BetterGenshinImpact.ViewModel.Pages;
 using BetterGenshinImpact.ViewModel.Windows;
 using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using Compunet.YoloSharp;
@@ -52,12 +53,6 @@ public class Avatar
     public int Index { get; set; }
 
     /// <summary>
-    /// 最近一次OCR识别出的CD到期时间
-    /// 是原始 E 技能（编号 "01"）的 CD 记录，
-    /// </summary>
-    private DateTime OcrSkillCd { get; set; }
-
-    /// <summary>
     /// 手动配置的技能CD，有它就不使用OCR,小于0为自动
     /// </summary>
     public double ManualSkillCd { get; set; }
@@ -72,7 +67,20 @@ public class Avatar
     /// <summary>
     /// 最近一次使用元素战技的时间
     /// </summary>
-    public DateTime LastSkillTime { get; set; }
+    public DateTime LastSkillTime
+    {
+        get => ESkillCdTracker.Current(Name).StartedAt;
+        set
+        {
+            if (value == default)
+                ESkillCdTracker.Reset(Name);
+            else
+                ESkillCdTracker.BeginAttempt(Name, value);
+        }
+    }
+
+    // 宏按下 E 后保留本次施放，松开时继续使用同一条记录。
+    internal ESkillCdTracker.Attempt? HeldSkillAttempt { get; set; }
 
     /// <summary>
     /// 元素爆发是否就绪
@@ -89,10 +97,17 @@ public class Avatar
     /// </summary>
     public Rect IndexRect { get; set; }
 
+    private CancellationToken _ct;
+
     /// <summary>
     /// 任务取消令牌
     /// </summary>
-    public CancellationToken Ct { get; set; }
+    public CancellationToken Ct
+    {
+        get => FightExecutionContext.Current.Value?.FightToken ??
+               (_ct.IsCancellationRequested ? _ct : CombatScenes.PathingToken.Value ?? _ct);
+        set => _ct = value;
+    }
 
     /// <summary>
     /// 战斗场景
@@ -147,7 +162,7 @@ public class Avatar
             Logger.LogWarning("检测到复苏界面，存在角色被击败，前往七天神像复活");
             // 先打开地图
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE); // NOTE: 此处按下Esc是为了关闭复苏界面，无需改键
-            Sleep(600, ct);
+            FightSleep(600, ct);
             TpForRecover(ct, new RetryException("检测到复苏界面，存在角色被击败，前往七天神像复活"));
         }
         else if (AutoFightParam.SwimmingEnabled && AutoFightTask.FightStatusFlag && SwimmingConfirm(region))
@@ -155,60 +170,25 @@ public class Avatar
             if (AutoFightTask.FightWaypoint is not null)
             {
                 // 二次确认：延迟 800ms 后重新截屏，避免同帧误判
-                Sleep(800, ct);
+                FightSleep(800, ct);
                 using var ra = CaptureToRectArea();
                 if (!SwimmingConfirm(ra))
                 {
                     return;
                 }
+                if (AutoFightTask.SwimBackToFightPerformed)
+                {
+                    // 单次战斗已游泳回点过一次，再次检测到游泳直接结束战斗（不再回点、不去七天神像）
+                    Logger.LogWarning("游泳检测：本场战斗已回点过一次，再次检测到游泳，结束战斗");
+                    AutoFightTask.FightEndRequested = true;
+                    return;
+                }
 
                 Logger.LogInformation("游泳检测：尝试回到战斗地点");
 
-                using (AvatarRecognition.BeginExclusiveOperation())
-                {
-                    // 保存原始 MoveMode，用于 finally 还原
-                    var originalMoveMode = AutoFightTask.FightWaypoint.MoveMode;
-                    // 链接外部取消令牌，确保外部取消时能及时响应；using 确保自动 Dispose
-                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-
-                    try
-                    {
-                        var pathExecutor = new PathExecutor(cts.Token);
-
-                        // FaceTo 朝向战斗点，超时 2 秒
-                        cts.CancelAfter(2000);
-                        pathExecutor.FaceTo(AutoFightTask.FightWaypoint).GetAwaiter().GetResult();
-
-                        // 重置超时，MoveTo 超时 15 秒
-                        cts.CancelAfter(15000);
-                        // 使用 Climb 模式：MoveTo 内部对 Climb 模式跳过卡死脱困检测，避免水中 TrapEscaper 死循环
-                        AutoFightTask.FightWaypoint.MoveMode = MoveModeEnum.Climb.Code;
-                        InputHub.Foreground.Mouse.RightButtonDown();
-                        pathExecutor.MoveTo(AutoFightTask.FightWaypoint).GetAwaiter().GetResult();
-                        Logger.LogInformation("游泳检测：移动结束");
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        Logger.LogWarning("游泳检测：回到战斗地点超时");
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.LogError(ex, "游泳检测：回到战斗地点异常");
-                    }
-                    finally
-                    {
-                        // 确保所有资源和状态在任何路径都被正确清理
-                        cts.Cancel(); // 终止 PathExecutor 内部截屏循环
-                        AutoFightTask.FightWaypoint.MoveMode = originalMoveMode;
-                        AutoFightTask.FightWaypoint = null;
-                        InputHub.Foreground.Mouse.RightButtonUp();
-                        InputHub.ReleaseAll();
-                    }
-                }
+                // 共用回点动作：FaceTo + MoveTo（Climb 模式），整段 15 秒超时预算，保持原游泳检测回点的移动时长上限
+                BackToFightWaypoint(AutoFightTask.FightWaypoint, 15000, ct);
+                AutoFightTask.SwimBackToFightPerformed = true;
 
                 using var bitmap2 = CaptureToRectArea();
                 if (!SwimmingConfirm(bitmap2))
@@ -231,17 +211,78 @@ public class Avatar
     /// </summary>
     private static bool SwimmingConfirm(Region region)
     {
-        var imageRegion = region.ToImageRegion();
-        using var cropped = imageRegion.DeriveCrop(1819, 1025, 9, 11);
-        using var mask = OpenCvCommonHelper.Threshold(cropped.SrcMat, new Scalar(242, 223, 39), new Scalar(255, 233, 44));
-        using var labels = new Mat();
-        using var stats = new Mat();
-        using var centroids = new Mat();
+        // ToImageRegion 对已是 ImageRegion 的输入直接返回原对象（调用方持有），
+        // 仅当输入不是 ImageRegion 时才创建并释放临时对象，避免误释放调用方仍在使用的区域
+        ImageRegion? owned = null;
+        var imageRegion = region as ImageRegion ?? (owned = region.ToImageRegion());
+        try
+        {
+            using var cropped = imageRegion.DeriveCrop(1819, 1025, 9, 11);
+            using var mask = OpenCvCommonHelper.Threshold(cropped.SrcMat, new Scalar(242, 223, 39), new Scalar(255, 233, 44));
+            using var labels = new Mat();
+            using var stats = new Mat();
+            using var centroids = new Mat();
 
-        var numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids,
-            connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
+            var numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids,
+                connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
 
-        return numLabels > 1;
+            return numLabels > 1;
+        }
+        finally
+        {
+            owned?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 保护 Navigation 访问的回点/坐标快照互斥锁（避免回点动作与战斗中异步坐标获取并发读写 NavigationInstance 状态）
+    /// </summary>
+    internal static readonly object NavigationLock = new();
+
+    /// <summary>
+    /// 回到战斗点位（共用回点动作：游泳检测回点与战斗中距离回点共用）
+    /// 同步阻塞执行；超时或异常仅输出日志并返回，由调用方决定是否继续兜底（如游泳检测失败后去七天神像）
+    /// 属于独占视角操作：全程持有 BeginExclusiveOperation，回点期间禁用战斗中持续索敌（其每帧检查 _skipSeekCount 跳过）
+    /// 内部调用 PathExecutor.MoveToTargetLightweight 轻量实现：循环截图判断坐标、朝向目标点、按住 W 前进、到点/超时判断
+    /// 注意：不主动清空 AutoFightTask.FightWaypoint，距离回点可在本场战斗中任意次数触发
+    /// </summary>
+    /// <param name="waypoint">回点目标（战斗点位）</param>
+    /// <param name="timeoutMs">整段回点动作（转向+移动）的总超时预算，毫秒</param>
+    /// <param name="ct">外部取消令牌</param>
+    public static void BackToFightWaypoint(WaypointForTrack waypoint, int timeoutMs, CancellationToken ct)
+    {
+        lock (NavigationLock)
+        {
+            using (AvatarRecognition.BeginExclusiveOperation())
+            {
+                try
+                {
+                    // 轻量级回点移动：循环截图判断坐标，朝向目标点并按住 W 前进，直到到达目标点附近或超时
+                    var reached = PathExecutor.MoveToTargetLightweight(waypoint, timeoutMs, ct).GetAwaiter().GetResult();
+                    if (reached)
+                    {
+                        Logger.LogInformation("回点动作：移动结束");
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    Logger.LogWarning("回点动作：回到战斗地点超时");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "回点动作：回到战斗地点异常");
+                }
+                finally
+                {
+                    // 确保所有资源和状态在任何路径都被正确清理
+                    InputHub.ReleaseAll();
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -279,17 +320,24 @@ public class Avatar
     /// 切换到本角色
     /// 切换cd是1秒，如果切换失败，会尝试再次切换，最多尝试5次
     /// </summary>
-    public void Switch()
+    public void Switch() => SwitchCore(null);
+
+    internal void SwitchForPickup(CancellationToken stop) => SwitchCore(stop);
+
+    private void SwitchCore(CancellationToken? pickupStop)
     {
+        ThrowIfFightCancelled(Ct);
         var context = new AvatarActiveCheckContext();
         for (var i = 0; i < 30; i++)
         {
+            pickupStop?.ThrowIfCancellationRequested();
             if (Ct is { IsCancellationRequested: true })
             {
                 return;
             }
 
             using var region = CaptureToRectArea();
+            pickupStop?.ThrowIfCancellationRequested();
             ThrowWhenDefeated(region, Ct);
 
             // 切换成功
@@ -302,17 +350,20 @@ public class Avatar
                 return;
             }
 
-            SimulateSwitchAction(Index);
+            SimulateSwitchAction(Index, pickupStop);
             // Debug.WriteLine($"切换到{Index}号位");
             // Cv2.ImWrite($"log/切换.png", region.SrcMat);
 
             // 第10次重试时，战斗状态下执行脱困动作
-            if (i == 10 && AutoFightTask.FightStatusFlag)
+            if (i == 10 && AutoFightTask.FightStatusFlag && pickupStop == null)
             {
-                PerformUnstuckAction(Ct);
+                PerformUnstuckAction();
             }
 
-            Sleep(250, Ct);
+            if (pickupStop is { } stop)
+                WaitForPickupCommand(250, stop);
+            else
+                FightSleep(250);
         }
     }
 
@@ -356,7 +407,7 @@ public class Avatar
                     // 特意需要脱困情形下，会设置重试次数激活脱困检测，第10次重试时(2.5秒切换失败，超过角色的大招动画时间)，如在盾奶位功能中次数会到第十次。
                     if (i == 9 && AutoFightTask.FightStatusFlag)
                     {
-                        PerformUnstuckAction(Ct);
+                        PerformUnstuckAction();
                     }
                 }
             }
@@ -364,7 +415,7 @@ public class Avatar
             SimulateSwitchAction(Index);
             shouldResendSwitchAction = false;
 
-            Sleep(250, Ct);
+            FightSleep(250);
         }
 
         Logger.LogWarning("切换角色失败:{Name}", Name);
@@ -372,9 +423,11 @@ public class Avatar
         return false;
     }
 
-    private void SimulateSwitchAction(int index)
+    private void SimulateSwitchAction(int index, CancellationToken? pickupStop = null)
     {
+        pickupStop?.ThrowIfCancellationRequested();
         InputHub.Foreground.SimulateAction(GIActions.Drop); //反正会重试就不等落地了
+        pickupStop?.ThrowIfCancellationRequested();
         switch (index)
         {
             case 1:
@@ -400,18 +453,24 @@ public class Avatar
     /// <summary>
     /// 战斗中切换角色卡住时的脱困动作：跳跃 → 随机方向移动+切换 → 攻击 → 释放按键
     /// </summary>
-    private void PerformUnstuckAction(CancellationToken ct)
+    private void PerformUnstuckAction()
     {
         var direction = UnstuckDirections[UnstuckRandom.Next(4)];
         Logger.LogWarning("切换角色卡住，执行脱困（方向：{Dir}）", direction);
 
         InputHub.Foreground.SimulateAction(GIActions.Jump);
-        Sleep(200, ct);
+        FightSleep(200);
         InputHub.Foreground.SimulateAction(direction, KeyType.KeyDown);
-        SimulateSwitchAction(Index);
-        Sleep(1000, ct);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-        InputHub.ReleaseAll();
+        try
+        {
+            SimulateSwitchAction(Index);
+            FightSleep(1000);
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+        }
+        finally
+        {
+            InputHub.ReleaseAll();
+        }
     }
 
     /// <summary>
@@ -433,7 +492,7 @@ public class Avatar
 
             SimulateSwitchAction(Index);
 
-            Sleep(250);
+            FightSleep(250);
         }
     }
 
@@ -458,7 +517,7 @@ public class Avatar
     {
         // 剪裁出IndexRect区域
         using var indexRa = region.DeriveCrop(rect);
-        using var mat = indexRa.CacheGreyMat;
+        var mat = indexRa.CacheGreyMat; // 缓存归属 indexRa，随 indexRa 一并释放
         var count = OpenCvCommonHelper.CountGrayMatColor(mat, 251, 255);
         if (count * 1.0 / (mat.Width * mat.Height) > 0.5)
         {
@@ -525,10 +584,18 @@ public class Avatar
     /// 普通攻击
     /// </summary>
     /// <param name="ms">攻击时长，建议是200的倍数</param>
-    public void Attack(int ms = 0)
+    public void Attack(int ms = 0) => AttackCore(ms, null);
+
+    internal void AttackForPickup(int ms, CancellationToken stop) => AttackCore(ms, stop);
+
+    private void AttackCore(int ms, CancellationToken? pickupStop)
     {
+        ThrowIfFightCancelled(Ct);
+        if (pickupStop == null && AvatarSpecialAction.ExecuteSpecializedAction(this, "Attack", Name, new ActionArgs(Ms: ms))) return;
+
         while (ms >= 0)
         {
+            pickupStop?.ThrowIfCancellationRequested();
             if (Ct is { IsCancellationRequested: true })
             {
                 return;
@@ -536,28 +603,47 @@ public class Avatar
 
             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
             ms -= 200;
-            Sleep(200, Ct);
+            if (pickupStop is { } stop)
+                WaitForPickupCommand(200, stop);
+            else
+                FightSleep(200);
         }
     }
 
     /// <summary>
     /// 使用元素战技 E
     /// </summary>
-    public void UseSkill(bool hold = false)
-    {
-        if (AvatarSpecialAction.ExecuteSpecializedAction(this, "UseSkill", Name, new ActionArgs(Hold: hold))) return;
+    public void UseSkill(bool hold = false) => UseSkillWithAttempt(hold);
 
+    internal ESkillCdTracker.Attempt? UseSkillWithAttempt(bool hold = false) => UseSkillCore(hold, null);
+
+    internal void TapSkillForPickup(CancellationToken stop) => UseSkillCore(false, stop);
+
+    private ESkillCdTracker.Attempt? UseSkillCore(bool hold, CancellationToken? pickupStop)
+    {
+        ThrowIfFightCancelled(Ct);
+        var startedAt = DateTime.UtcNow;
+        if (pickupStop == null && AvatarSpecialAction.ExecuteSpecializedAction(this, "UseSkill", Name, new ActionArgs(Hold: hold)))
+        {
+            // 特化动作自行按下和松开 E，关联已有 HUD 观察，供指令的后置确认使用。
+            return ESkillCdTracker.BeginHudAttempt(Name, startedAt, DateTime.UtcNow);
+        }
+
+        pickupStop?.ThrowIfCancellationRequested();
         if (Ct is { IsCancellationRequested: true })
         {
-            return;
+            return null;
         }
+
+        var attempt = ESkillCdTracker.BeginAttempt(Name);
 
         if (hold)
         {
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.Hold);
+            HoldAction(GIActions.ElementalSkill, 1000, pickupStop);
         }
         else
         {
+            pickupStop?.ThrowIfCancellationRequested();
             InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
         }
 
@@ -566,28 +652,29 @@ public class Avatar
         var deadline = DateTime.UtcNow.AddMilliseconds(200);
         while (recordedCd <= 0 && DateTime.UtcNow < deadline)
         {
-            Sleep(35, Ct);
+            if (pickupStop is { } stop)
+                WaitForPickupCommand(35, stop);
+            else
+                FightSleep(35);
 
-            using (var region = CaptureToRectArea())
-            {
-                var cd = AfterUseSkill(region);
-                recordedCd = ESkillCdTracker.Record(Name, cd);
-            }
+            pickupStop?.ThrowIfCancellationRequested();
+            recordedCd = AfterUseSkill(attempt);
         }
 
         // 慢速设备兜底：轮询中的检测可能跨过截止时间（如开始于0.035s、结束时已0.25s），CD 数字恰好在其后才出现，超时后再补检一次
         if (recordedCd <= 0)
         {
-            using (var region = CaptureToRectArea())
-            {
-                var cd = AfterUseSkill(region);
-                recordedCd = ESkillCdTracker.Record(Name, cd);
-            }
+            pickupStop?.ThrowIfCancellationRequested();
+            recordedCd = AfterUseSkill(attempt);
         }
 
         if (recordedCd <= 0)
         {
-            recordedCd = ESkillCdTracker.ApplyFallback(Name);
+            recordedCd = ESkillCdTracker.ApplyFallback(attempt);
+        }
+        else if (ManualSkillCd > 0)
+        {
+            ESkillCdTracker.RecordEstimate(attempt, recordedCd);
         }
 
         if (recordedCd > 0)
@@ -595,6 +682,57 @@ public class Avatar
             Logger.LogInformation(hold ? "{Name} 长按元素战技，cd:{Cd} 秒" : "{Name} 点按元素战技，cd:{Cd} 秒", Name,
                 Math.Round(recordedCd, 2));
         }
+        return attempt;
+    }
+
+    internal void FightSleep(int millisecondsTimeout) => FightSleep(millisecondsTimeout, Ct);
+
+    internal static void ThrowIfFightCancelled(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) throw new NormalEndException("取消自动任务");
+    }
+
+    internal static void FightSleep(int millisecondsTimeout, CancellationToken ct)
+    {
+        ThrowIfFightCancelled(ct);
+        if (millisecondsTimeout <= 0) return;
+        try
+        {
+            PrepareWait(ct);
+            InputHub.WaitInOperation(millisecondsTimeout, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw new NormalEndException("取消自动任务");
+        }
+        ThrowIfFightCancelled(ct);
+    }
+
+    internal static void PreparePickupCommandWait(CancellationToken stop) => PrepareWait(stop);
+
+    private static void PrepareWait(CancellationToken stop)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            stop.ThrowIfCancellationRequested();
+            try
+            {
+                TrySuspend(stop);
+                CheckAndActivateGameWindow(stop);
+                stop.ThrowIfCancellationRequested();
+                return;
+            }
+            catch (RetryException) when (attempt < 99)
+            {
+                InputHub.WaitInOperation(1000, stop);
+            }
+        }
+    }
+
+    private static void WaitForPickupCommand(int ms, CancellationToken stop)
+    {
+        PreparePickupCommandWait(stop);
+        if (stop.WaitHandle.WaitOne(ms)) stop.ThrowIfCancellationRequested();
     }
 
     /// <summary>
@@ -602,23 +740,25 @@ public class Avatar
     /// UseSkill 方法内会调用，如果没有使用UseSkill但是释放了技能之后记得调用一下这个方法
     /// </summary>
     /// <returns>当前技能CD</returns>
-    public double AfterUseSkill(ImageRegion? givenRegion = null)
+    public double AfterUseSkill(ImageRegion? givenRegion = null) =>
+        AfterUseSkill(ESkillCdTracker.BeginAttempt(Name), givenRegion);
+
+    internal double AfterUseSkill(ESkillCdTracker.Attempt attempt, ImageRegion? givenRegion = null, string? cdText = null,
+        DateTime? frameTime = null)
     {
-        LastSkillTime = DateTime.UtcNow;
+        var sampledAt = frameTime ?? DateTime.UtcNow;
         if (ManualSkillCd > 0)
         {
-            return GetSkillCdSeconds();
+            return Math.Max(0, ManualSkillCd - (sampledAt - attempt.StartedAt).TotalSeconds);
         }
 
-        // 调用方传入的截图由调用方负责释放，方法只释放自己创建的
-        // 公开契约：0 表示未记录到 CD（就绪或未读到数字），供调用方重试/兜底
-        if (givenRegion != null)
+        // 同一次施放已读到有效 CD 时，直接复用。未读到时仍允许调用方按原节奏补检。
+        return ESkillCdTracker.ObserveSeconds(attempt, sampledAt, () =>
         {
-            return ReadSkillCdFromScreenshot(givenRegion).Cd ?? 0;
-        }
-
-        using var region = CaptureToRectArea();
-        return ReadSkillCdFromScreenshot(region).Cd ?? 0;
+            using var capture = givenRegion == null ? CaptureToRectArea() : null;
+            var region = givenRegion ?? capture!;
+            return ReadSkillCdFromScreenshot(region, attempt, sampledAt, () => ReadSkillCdByOcr(region, cdText)).Cd;
+        }) ?? 0;
     }
 
     /// <summary>
@@ -629,27 +769,22 @@ public class Avatar
     /// 未知（置信度不足/角色不匹配）时不 OCR，避免在不确定截图归属时误读并污染记录。
     /// 注意 Cooldown 状态下 OCR 可能读不到数字（<see cref="Cd"/> 为 <c>null</c>），调用方须以 State 为准。
     /// </summary>
-    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion, bool onlyCode01Ready = true)
+    private (SkillCdState State, double? Cd) ReadSkillCdFromScreenshot(ImageRegion imageRegion,
+        ESkillCdTracker.Attempt attempt, DateTime sampledAt, Func<double?> readCd, bool onlyCode01Ready = true)
     {
         // 未启用分类识别（默认）：不做状态分类，State 恒为 Unknown，仅 OCR 提取 CD 数
         if (!EnableESkillClassify)
         {
-            var ocrCd = ReadSkillCdByOcr(imageRegion);
-            if (ocrCd > 0)
-            {
-                ESkillCdTracker.Record(Name, ocrCd.Value);
-            }
-            return (SkillCdState.Unknown, ocrCd);
+            return (SkillCdState.Unknown, readCd());
         }
 
         var (State, Code) = IsESkillReadyByClassify(imageRegion, onlyCode01Ready);
         if (State == SkillCdState.Ready)
         {
-            // 只有原始 E（编号 "01"）的 Ready 才清零 OcrSkillCd
-            // 特殊状态技能（02/03...）的 Ready 不清零
+            // 只有原始 E（编号 "01"）的 Ready 才更新共享的就绪时间。
             if (string.Equals(Code, "01", StringComparison.OrdinalIgnoreCase))
             {
-                OcrSkillCd = DateTime.UtcNow;
+                ESkillCdTracker.RecordReady(attempt, sampledAt);
             }
             return (SkillCdState.Ready, 0);
         }
@@ -658,12 +793,11 @@ public class Avatar
         // Unknown（置信度不足/角色不匹配）时截图归属存疑，不 OCR 避免误读污染记录
         if (State == SkillCdState.Cooldown)
         {
-            var cd = ReadSkillCdByOcr(imageRegion);
-            if (cd > 0)
+            if (string.Equals(Code, "01", StringComparison.OrdinalIgnoreCase))
             {
-                ESkillCdTracker.Record(Name, cd.Value);
+                ESkillCdTracker.ConfirmCooldown(attempt, sampledAt);
             }
-            return (State, cd);
+            return (State, readCd());
         }
 
         // Unknown
@@ -675,20 +809,31 @@ public class Avatar
     /// 右下 267x132
     /// 77x77
     /// </summary>
-    /// <returns>识别到的剩余 CD 秒数；未读到数字时为 <c>null</c>（读到有效 CD 时会记入 <see cref="OcrSkillCd"/>）</returns>
-    private double? ReadSkillCdByOcr(ImageRegion imageRegion)
+    /// <returns>OCR 引擎读到的原始文本，可供同一帧的多个判断使用。</returns>
+    internal static string ReadSkillCdText(ImageRegion imageRegion)
     {
         using var eRa = imageRegion.DeriveCrop(AutoFightAssets.Get(imageRegion).ECooldownRect);
-        using var eRaWhite = OpenCvCommonHelper.InRangeHsv(eRa.SrcMat, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
-        var text = OcrFactory.Paddle.OcrWithoutDetector(eRaWhite);
-        var cd = StringUtils.TryParseDouble(text);
-        if (cd is > 0 && cd <= CombatAvatar.SkillCd)
-        {
-            OcrSkillCd = DateTime.UtcNow.AddSeconds(cd);
-            return cd;
-        }
+        return ReadSkillCdText(eRa.SrcMat);
+    }
 
-        return null;
+    private static string ReadSkillCdText(Mat cooldownArea)
+    {
+        using var eRaWhite = OpenCvCommonHelper.InRangeHsv(cooldownArea, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
+        return OcrFactory.Paddle.OcrWithoutDetector(eRaWhite);
+    }
+
+    private double? ReadSkillCdByOcr(ImageRegion imageRegion, string? cdText = null) =>
+        ParseSkillCd(cdText ?? ReadSkillCdText(imageRegion), CombatAvatar);
+
+    // JSON 切人或收尾补测只拿到画面，技能可能是长按释放的。
+    internal double? ReadSkillCdByOcr(Mat cooldownArea) =>
+        ParseSkillCd(ReadSkillCdText(cooldownArea), CombatAvatar, includeHold: true);
+
+    internal static double? ParseSkillCd(string text, CombatAvatar avatar, bool includeHold = false)
+    {
+        var cd = StringUtils.TryParseDouble(text);
+        var maxCd = includeHold ? Math.Max(avatar.SkillCd, avatar.SkillHoldCd) : avatar.SkillCd;
+        return cd is > 0 && cd <= maxCd ? cd : null;
     }
 
 
@@ -698,6 +843,7 @@ public class Avatar
     /// </summary>
     public void UseBurst()
     {
+        ThrowIfFightCancelled(Ct);
         using (AvatarRecognition.BeginExclusiveOperation())
         {
             // CD 中立即返回，其余场景尝试释放
@@ -716,8 +862,9 @@ public class Avatar
                 }
 
                 // Logger.LogInformation("释放Q");
+                FightExecutionContext.Current.Value?.NotifyBurstSent();
                 InputHub.Foreground.SimulateAction(GIActions.ElementalBurst);
-                Sleep(200, Ct);
+                FightSleep(200);
 
                 using var region = CaptureToRectArea();
                 ThrowWhenDefeated(region, Ct);
@@ -725,7 +872,7 @@ public class Avatar
                 if (!PartyAvatarSideIndexHelper.HasAnyIndexRect(region))
                 {
                     // 找不到角色编号块意味者技能释放成功
-                    Sleep(1500, Ct);
+                    FightSleep(1500);
                     return;
                 }
                 else
@@ -734,7 +881,7 @@ public class Avatar
                     if (IsBurstReadyByClassify(region) != BurstReadyState.Ready)
                     {
                         // Logger.LogInformation("释放Q后检查到CD");
-                        Sleep(1500, Ct);
+                        FightSleep(1500);
                         return;
                     }
                 }
@@ -884,9 +1031,24 @@ public class Avatar
             ms = 200;
         }
 
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-        Sleep(ms); // 冲刺不能被cts取消
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        HoldAction(GIActions.SprintMouse, ms);
+    }
+
+    internal void HoldAction(GIActions action, int ms, CancellationToken? pickupStop = null)
+    {
+        ThrowIfFightCancelled(Ct);
+        InputHub.Foreground.SimulateAction(action, KeyType.KeyDown);
+        try
+        {
+            if (pickupStop is { } stop)
+                WaitForPickupCommand(ms, stop);
+            else
+                FightSleep(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(action, KeyType.KeyUp);
+        }
     }
 
     public void Walk(string key, int ms)
@@ -920,8 +1082,14 @@ public class Avatar
         }
 
         InputHub.Foreground.Keyboard.KeyDown(vk);
-        Sleep(ms); // 行走不能被cts取消
-        InputHub.Foreground.Keyboard.KeyUp(vk);
+        try
+        {
+            FightSleep(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.Keyboard.KeyUp(vk);
+        }
     }
 
     /// <summary>
@@ -940,7 +1108,7 @@ public class Avatar
     /// <param name="ms"></param>
     public void Wait(int ms)
     {
-        Sleep(ms); // 由于存在宏操作，等待不应被cts取消
+        FightSleep(ms);
     }
 
     /// <summary>
@@ -948,7 +1116,7 @@ public class Avatar
     /// </summary>
     public void Ready()
     {
-        Sleep(10, Ct);
+        FightSleep(10);
 
         for (int i = 0; i < 20; i++)
         {
@@ -965,7 +1133,7 @@ public class Avatar
                 return;
             }
 
-            Sleep(150, Ct);
+            FightSleep(150);
         }
     }
 
@@ -993,19 +1161,16 @@ public class Avatar
     }
 
     /// <summary>
-    /// 纯 OCR 视角的 E 技能三态：只依据 OCR 记录（<see cref="OcrSkillCd"/>）与最近一次使用时间
-    /// （<see cref="LastSkillTime"/>）的相对新旧判断记录可信度。
+    /// 从本次施放的实测记录推算 E 技能的三态。
     /// </summary>
     private SkillCdState GetSkillCdStateFromRecord()
     {
-        // OCR 记录晚于最近一次使用 → 记录可信
-        if (OcrSkillCd > LastSkillTime)
+        return GetSkillCdSecondsV2() switch
         {
-            return DateTime.UtcNow > OcrSkillCd ? SkillCdState.Ready : SkillCdState.Cooldown;
-        }
-
-        // 从未使用过（默认时间）→ 就绪；否则记录是过期的（用过但没读到 CD）
-        return LastSkillTime == default ? SkillCdState.Ready : SkillCdState.Unknown;
+            null => SkillCdState.Unknown,
+            > 0 => SkillCdState.Cooldown,
+            _ => SkillCdState.Ready
+        };
     }
 
     /// <summary>
@@ -1016,7 +1181,7 @@ public class Avatar
     /// <param name="onlyCode01Ready">
     /// 透传给 <see cref="IsESkillReadyByClassify"/>：
     /// <c>true</c>（默认）仅原始 E（编号 "01"）就绪才返回 Ready，特殊状态技能（02/03...）视为 Cooldown；
-    /// <c>false</c> 时特殊状态技能就绪也返回 Ready，但清零 <see cref="OcrSkillCd"/> 仍只对编号 "01" 生效（特殊状态技能 Ready 不污染原始 E 的 OCR 视角记录）。
+    /// <c>false</c> 时特殊状态技能就绪也返回 Ready，但仅编号 "01" 就绪时更新共享记录。
     /// </param>
     public SkillCdState GetSkillCdState(bool onlyCode01Ready = true)
     {
@@ -1027,13 +1192,16 @@ public class Avatar
             return ManualSkillCd > dif.TotalSeconds ? SkillCdState.Cooldown : SkillCdState.Ready;
         }
 
-        // 场上角色走视觉判定优先：用 ONNX 分类器判 E 技能状态，置信度足够时优先返回
+        // 场上分类仍使用当前画面，以便识别特殊 E 状态或提前就绪。
+        var attempt = ESkillCdTracker.Current(Name);
+        var sampledAt = DateTime.UtcNow;
         using (var region = CaptureToRectArea())
         {
             var context = new AvatarActiveCheckContext();
             if (CombatScenes.GetActiveAvatarIndex(region, context) == Index)
             {
-                var (state, _) = ReadSkillCdFromScreenshot(region, onlyCode01Ready);
+                var (state, _) = ReadSkillCdFromScreenshot(region, attempt, sampledAt,
+                    () => ESkillCdTracker.ObserveSeconds(attempt, sampledAt, () => ReadSkillCdByOcr(region)), onlyCode01Ready);
                 if (state != SkillCdState.Unknown)
                 {
                     return state;
@@ -1048,13 +1216,28 @@ public class Avatar
     }
 
     /// <summary>
-    /// 复位 E 技能的使用记录（<see cref="OcrSkillCd"/> 与 <see cref="LastSkillTime"/>）
+    /// 将本角色的技能 CD 时间戳整体后推 <paramref name="frozen"/>（等价于"扣除一段游戏世界冻结时间"）。
+    /// 传送/加载期间游戏暂停、技能 CD 不流逝，但 <see cref="GetSkillCdSeconds"/> 用挂钟时间
+    /// (<see cref="DateTime.UtcNow"/>) 外推 CD，会把这段冻结时间误算成 CD 流逝、导致剩余 CD 偏短。
+    /// 把 <see cref="LastSkillTime"/> / <see cref="OcrSkillCd"/> 同步后推 frozen，即可让外推重新对齐真实剩余 CD。
+    /// frozen &lt;= 0 时不做任何操作（保护，避免异常/时钟回拨把 CD 往前拉）。
     /// </summary>
-    public void ResetSkillCdRecord()
+    /// <param name="frozen">游戏世界冻结的时长（坐标传送从打开大地图到返回主界面的耗时）。</param>
+    public void ShiftCdBy(TimeSpan frozen)
     {
-        OcrSkillCd = default;
-        LastSkillTime = default;
+        if (frozen <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        LastSkillTime += frozen;
+        ESkillCdTracker.ShiftBy(Name, frozen);
     }
+
+    /// <summary>
+    /// 复位该角色的 E 技能使用记录。
+    /// </summary>
+    public void ResetSkillCdRecord() => ESkillCdTracker.Reset(Name);
 
     /// <summary>
     /// 计算上一次使用技能到现在还剩下多长时间的cd
@@ -1067,12 +1250,11 @@ public class Avatar
             case < 0:
                 {
                     var now = DateTime.UtcNow;
-                    // 若未经过OCR的技能释放,上次时间加上最长的技能时间
+                    var attempt = ESkillCdTracker.Current(Name);
+                    // 若本次施放未得到实测值，仍按原有角色技能上限计算。
                     var maxCd = Math.Max(CombatAvatar.SkillHoldCd, CombatAvatar.SkillCd);
-                    var target =
-                        LastSkillTime >= OcrSkillCd
-                            ? LastSkillTime.AddSeconds(Math.Max(CombatAvatar.SkillHoldCd, CombatAvatar.SkillCd))
-                            : OcrSkillCd;
+                    var measuredUntil = attempt.MeasuredUntil;
+                    var target = measuredUntil == default ? attempt.StartedAt.AddSeconds(maxCd) : measuredUntil;
                     var result = now > target ? 0d : (target - now).TotalSeconds;
                     if (!(result > maxCd)) return result;
                     Logger.LogWarning("{Name}的当前技能CD大于其最大技能CD{MaxCd}。如果你没有调整系统时间的话，这是一个bug。", Name, maxCd);
@@ -1096,7 +1278,7 @@ public class Avatar
 
     /// <summary>
     /// 计算剩余技能 CD 的可信版本：与 <see cref="GetSkillCdState"/> 同源，只依据
-    /// <see cref="ManualSkillCd"/> 手动配置与 <see cref="OcrSkillCd"/> OCR 记录，
+    /// <see cref="ManualSkillCd"/> 手动配置与本次施放的实测记录，
     /// 不使用 <see cref="CombatAvatar.SkillCd"/> 做推算（对 CD 从持续时间结束后才起算的角色不准）。
     /// 返回值三态：&gt;0 冷却中剩余秒数；0 确定就绪；null 未知（用过但没读到 CD）。
     /// </summary>
@@ -1109,15 +1291,15 @@ public class Avatar
             return ManualSkillCd > dif.TotalSeconds ? ManualSkillCd - dif.TotalSeconds : 0;
         }
 
-        // OCR 记录可信判定与 GetOcrSkillCdState 一致：只认晚于最近一次使用时间的记录
-        if (OcrSkillCd > LastSkillTime)
+        var attempt = ESkillCdTracker.Current(Name);
+        var measuredUntil = attempt.MeasuredUntil;
+        if (measuredUntil != default)
         {
-            var remaining = (OcrSkillCd - DateTime.UtcNow).TotalSeconds;
-            return remaining > 0 ? remaining : 0;
+            return Math.Max(0, (measuredUntil - DateTime.UtcNow).TotalSeconds);
         }
 
         // 从未使用过 → 就绪；用过但记录过期/缺失 → 未知
-        return LastSkillTime == default ? 0 : null;
+        return attempt.StartedAt == default ? 0 : null;
     }
 
     /// <summary>
@@ -1126,6 +1308,12 @@ public class Avatar
     /// <param name="ct">CancellationToken</param>
     public async Task WaitSkillCd(CancellationToken ct = default)
     {
+        var fightToken = FightExecutionContext.Current.Value?.FightToken ?? default;
+        if (!ct.CanBeCanceled) ct = Ct;
+        using var linked = fightToken.CanBeCanceled && fightToken != ct
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, fightToken) : null;
+        ct = linked?.Token ?? ct;
+        ThrowIfFightCancelled(ct);
         // 获取CD时间
         if (IsSkillReady())
         {
@@ -1134,7 +1322,15 @@ public class Avatar
 
         var s = GetSkillCdSeconds() + 0.2;
         Logger.LogInformation("{Name}的E技能CD未结束，等待{Seconds}秒", Name, Math.Round(s, 2));
-        await Delay((int)Math.Ceiling(s * 1000), ct);
+        try
+        {
+            PrepareWait(ct);
+            await InputHub.DelayInOperation((int)Math.Ceiling(s * 1000), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw new NormalEndException("取消自动任务");
+        }
     }
 
     /// <summary>
@@ -1150,6 +1346,7 @@ public class Avatar
     /// </summary>
     public void Charge(int ms = 0)
     {
+        ThrowIfFightCancelled(Ct);
         // 默认重击持续 1 秒；必须在特化分派前归一化，否则特化 handler 收到 ms=0 会异常
         if (ms == 0)
         {
@@ -1158,9 +1355,7 @@ public class Avatar
 
         if (AvatarSpecialAction.ExecuteSpecializedAction(this, "Charge", Name, new ActionArgs(Ms: ms))) return;
 
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyDown);
-        Sleep(ms);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
+        HoldAction(GIActions.NormalAttack, ms);
     }
 
     public void MouseDown(string key = "left")

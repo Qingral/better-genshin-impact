@@ -3,9 +3,9 @@ using System.Threading;
 
 namespace BetterGenshinImpact.GameTask.AutoMusicGame;
 
-public class AutoMusicGameParam : BaseTaskParam
+public class AutoMusicGameParam : BaseTaskParam<AutoMusicGameTask>
 {
-    public AutoMusicGameParam() : base(null)
+    public AutoMusicGameParam() : base(null, null)
     {
     }
 }

@@ -33,11 +33,12 @@ public sealed class QuickTeleportAssets
             BuildMapChooseIconRo("NodKraiMeetingPoint.png", captureSize),
             BuildMapChooseIconRo("TabletOfTona.png", captureSize),
             BuildMapChooseIconRo("MarkTransPointMoonTower.png", captureSize),
+            // 新版本新增的 4 类点位图标（至冬聚所 / 幽境危战 / 猫尾酒馆 / 列车）。
+            // 顺序必须与 GetMapChooseIconType 的判定顺序保持一致。
             BuildMapChooseIconRo("SnezhnayaMeetingPoint.png", captureSize),
             BuildMapChooseIconRo("StygianOnslaught.png", captureSize),
             BuildMapChooseIconRo("TheCatsTail.png", captureSize),
             BuildMapChooseIconRo("Train.png", captureSize),
-            BuildMapChooseIconRo("Novokitezhgrad.png", captureSize),
         ];
         MapChooseIconRoList = mapChooseIconRoList.AsReadOnly();
         MapChooseIconGreyMatList = mapChooseIconRoList.ConvertAll(x => x.TemplateImageGreyMat ?? new Mat()).AsReadOnly();

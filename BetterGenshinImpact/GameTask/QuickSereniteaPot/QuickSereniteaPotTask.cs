@@ -120,9 +120,16 @@ public class QuickSereniteaPotTask
                 InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
                 TaskControl.Logger.LogInformation($"快速进出尘歌壶:F{action}尘歌壶");
                 TaskControl.CheckAndSleep(200);
-                // 点击进入/离开尘歌壶
-                // 如果不是联机状态，此时玩家应已进入传送界面，本次点击不会影响实际功能
-                GameCaptureRegion.GameRegion1080PPosClick(1010, 760);
+                // 确认传送：默认沿用茶包原版行为点击画面右下角的「传送」按钮；
+                // 开启「用 F 键确认传送」后改为发送一次 VK_F（该按钮处也是 F 生效位）。
+                if (AutoTrackPath.TeleportConfirmKey.UseFKey)
+                {
+                    AutoTrackPath.TeleportConfirmKey.Confirm();
+                }
+                else
+                {
+                    GameCaptureRegion.GameRegion1080PPosClick(1010, 760);
+                }
             }
             else
             {

@@ -48,11 +48,7 @@ public partial class TriggerSettingsPageViewModel : ViewModel
 
     private readonly INavigationService _navigationService;
 
-    [ObservableProperty] private List<string> _hangoutCharacters;
-
-    [ObservableProperty] private List<string> _hangoutEndings = [];
-
-    [ObservableProperty] private string? _hangoutCharacter;
+    [ObservableProperty] private List<string> _hangoutBranches;
 
     public TriggerSettingsPageViewModel(
         IConfigService configService,
@@ -62,9 +58,7 @@ public partial class TriggerSettingsPageViewModel : ViewModel
         Config = configService.Get();
         VoiceDiagnosticState = voiceDiagnosticState;
         _navigationService = navigationService;
-        _hangoutCharacters = HangoutConfig.Instance.HangoutCharacters;
-        _hangoutCharacter = Config.AutoSkipConfig.AutoHangoutCharacterChoose;
-        UpdateHangoutEndings();
+        _hangoutBranches = HangoutConfig.Instance.HangoutOptionsTitleList;
         UpdateAutoPickModeVisibility();
 
         _pickButtonNames = new List<string> { "F", "E", "G" };
@@ -74,26 +68,6 @@ public partial class TriggerSettingsPageViewModel : ViewModel
             && !_pickButtonNames.Contains(Config.AutoPickConfig.PickKey))
         {
             _pickButtonNames.Add(Config.AutoPickConfig.PickKey);
-        }
-    }
-
-    partial void OnHangoutCharacterChanged(string? value)
-    {
-        Config.AutoSkipConfig.AutoHangoutCharacterChoose = value ?? string.Empty;
-        UpdateHangoutEndings();
-    }
-
-    private void UpdateHangoutEndings()
-    {
-        var character = Config.AutoSkipConfig.AutoHangoutCharacterChoose;
-        HangoutEndings = !string.IsNullOrEmpty(character)
-                         && HangoutConfig.Instance.HangoutEndings.TryGetValue(character, out var endings)
-            ? endings
-            : [];
-
-        if (!HangoutEndings.Contains(Config.AutoSkipConfig.AutoHangoutEndChoose))
-        {
-            Config.AutoSkipConfig.AutoHangoutEndChoose = HangoutEndings.Count > 0 ? HangoutEndings[0] : string.Empty;
         }
     }
 
@@ -111,6 +85,16 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     private void OnOpenWhitelistModeConfig()
     {
         var window = new AutoPickWhitelistConfigWindow(Config.AutoPickConfig)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    [RelayCommand]
+    private void OnOpenMojangBlackListConfig()
+    {
+        var window = new MojangBlackListConfigWindow
         {
             Owner = Application.Current.MainWindow
         };

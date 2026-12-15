@@ -13,6 +13,9 @@ public partial class OtherConfig : ObservableObject
     //调度器任务和部分独立任务，失去焦点，自动激活游戏窗口
     [ObservableProperty]
     private bool _restoreFocusOnLostEnabled = false;
+    //窗口类名优先检测：原版仅靠进程名+MainWindowHandle 查找游戏窗口，该句柄为 0 或指向错误窗口时会找不到。开启后优先按窗口类名枚举检测，未命中再按进程枚举取客户区最大的可见窗口，仍不命中才回退原版方式。即时生效（每次查找窗口时读取），默认关闭，关闭时行为与旧版完全一致
+    [ObservableProperty]
+    private bool _windowClassDetectPreferred = false;
     //自动领取派遣任务城市
     [ObservableProperty]
     private string _autoFetchDispatchAdventurersGuildCountry = "无";
@@ -33,7 +36,25 @@ public partial class OtherConfig : ObservableObject
     //OCR配置
     [ObservableProperty]
     private Ocr _ocrConfig = new();
-    
+    /// <summary>
+    /// 按配置地址探测网络健康状态，并在连续失败后暂停任务。
+    /// </summary>
+    [ObservableProperty]
+    private bool _networkHealthMonitoringEnabled = false;
+
+    /// <summary>
+    /// 网络健康探测地址，支持主机名或 IP 地址。
+    /// </summary>
+    [ObservableProperty]
+    private string _networkProbeTarget = "www.baidu.com";
+
+    //切换队伍时，单次滑动的距离（单位：栏）
+    [ObservableProperty]
+    private double _switchPartyScrollDistance = 3;
+
+    //切换队伍时，所有硬编码延迟的放大系数，数值越大等待越久（默认1）
+    [ObservableProperty]
+    private double _switchPartyHardcodeDelayFactor = 1;
 
     public partial class AutoRestart : ObservableObject
     {

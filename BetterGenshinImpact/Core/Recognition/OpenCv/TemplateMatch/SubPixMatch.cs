@@ -31,13 +31,14 @@ public static class SubPixMatch
         var clampedX = Math.Clamp(loc.X, 1, src.Width - 2);
         var clampedY = Math.Clamp(loc.Y, 1, src.Height - 2);
         // 提取并预处理3x3邻域
-        var neighborhoodMatrix = src[new Rect(clampedX - 1, clampedY - 1, 3, 3)]
-            .Clone()
-            .Reshape(0, 9); // 展平为9x1向量
+        using var neighborhood = src[new Rect(clampedX - 1, clampedY - 1, 3, 3)];
+        using var continuous = neighborhood.Clone();
+        using var neighborhoodMatrix = continuous.Reshape(0, 9); // 展平为9x1向量
         neighborhoodMatrix.ConvertTo(neighborhoodMatrix, MatType.CV_64FC1);
 
         // 计算拟合系数
-        Mat coefficientMatrix = Features * neighborhoodMatrix;
+        using var product = Features * neighborhoodMatrix;
+        using var coefficientMatrix = product.ToMat();
         coefficientMatrix.GetArray<double>(out var coefficients);
 
         // 计算二次方程判别式

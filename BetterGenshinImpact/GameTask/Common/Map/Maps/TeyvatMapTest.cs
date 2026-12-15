@@ -52,4 +52,13 @@ public class TeyvatMapTest : SceneBaseMapByTemplateMatch
     {
         return BigMapTeyvat256Layer.GetInstance(this).GetBigMapRect(greyBigMapMat);
     }
+
+    /// <summary>
+    /// 区块限定匹配（先验中心 + 半径）。茶包快速拖动传送的分层先验依赖此 override；
+    /// 缺失时基类 SceneBaseMap 返回 default(0,0)，会让分层先验 100% 判空并静默降级全图盲搜。
+    /// </summary>
+    public override Point2f GetBigMapPositionInRange(Mat greyBigMapMat, Point2f genshinCenter, double genshinRadius)
+    {
+        return BigMapTeyvat256Layer.GetInstance(this).GetBigMapPositionInRange(greyBigMapMat, genshinCenter, genshinRadius);
+    }
 }

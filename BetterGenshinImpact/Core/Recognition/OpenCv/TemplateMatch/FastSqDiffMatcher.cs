@@ -42,10 +42,24 @@ public class FastSqDiffMatcher : IDisposable
     
     public (Point Loc, double Val) Match(Mat[] maskedTemplates, Mat maskF, Rect rect, int[]? channels = null)
     {
-        var sourceRoi = SelectMatsByIndex(GetRegionViews(Source, rect), channels);
-        var sourceSqRoi = SelectMatsByIndex(GetRegionViews(_sourceSq, rect), channels);
-        var maskedTemplatesSelect = SelectMatsByIndex(maskedTemplates, channels);
-        return Match(sourceRoi, sourceSqRoi, maskedTemplatesSelect, maskF);
+        var sourceRoi = GetRegionViews(SelectMatsByIndex(Source, channels), rect);
+        var sourceSqRoi = GetRegionViews(SelectMatsByIndex(_sourceSq, channels), rect);
+        try
+        {
+            return Match(sourceRoi, sourceSqRoi, SelectMatsByIndex(maskedTemplates, channels), maskF);
+        }
+        finally
+        {
+            // ROI 是独立的 Mat 头，只释放当前帧的视图。
+            foreach (var roi in sourceRoi)
+            {
+                roi.Dispose();
+            }
+            foreach (var roi in sourceSqRoi)
+            {
+                roi.Dispose();
+            }
+        }
     }
 
     private (Point Loc, double Val) Match(Mat[] source, Mat[] sourceSq, Mat[] maskedTemplates, Mat maskF)

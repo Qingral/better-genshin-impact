@@ -428,7 +428,8 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             return StateHandlerResult.Retry;
         }
 
-        teleportButton.Click();
+        // 按「用 F 键确认传送」开关决定发 VK_F 还是点击按钮（开关在茶包引擎设置里）
+        TeleportConfirmKey.Confirm(teleportButton);
         await Delay(300, _ct);
         return StateHandlerResult.Success; // 等待转换到 DomainEntrance
     }

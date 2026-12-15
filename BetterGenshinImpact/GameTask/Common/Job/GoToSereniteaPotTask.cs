@@ -9,7 +9,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.QuickSereniteaPot;
 using BetterGenshinImpact.GameTask.QuickTeleport.Assets;
 using BetterGenshinImpact.Helpers;
-using BetterGenshinImpact.GameTask.I18n;
+using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using OpenCvSharp;
@@ -49,11 +49,13 @@ internal class GoToSereniteaPotTask
 
     public GoToSereniteaPotTask()
     {
-        this.ayuanHeyString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Ayuan);
-        this.ayuanHuolingString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Tubby);
-        this.ayuanHuoling2String = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.TubbyTitle);
-        this.ayuanBelieveString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.Trust);
-        this.ayuanShopString = GameTextService.Instance.Get(GameTextKeys.SereniteaPot.RealmDepot);
+        IStringLocalizer<GoToSereniteaPotTask> stringLocalizer = App.GetService<IStringLocalizer<GoToSereniteaPotTask>>() ?? throw new NullReferenceException();
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        this.ayuanHeyString = stringLocalizer.WithCultureGet(cultureInfo, "阿圆");
+        this.ayuanHuolingString = stringLocalizer.WithCultureGet(cultureInfo, "壶灵");
+        this.ayuanHuoling2String = stringLocalizer.WithCultureGet(cultureInfo, "<壶灵>");
+        this.ayuanBelieveString = stringLocalizer.WithCultureGet(cultureInfo, "信任");
+        this.ayuanShopString = stringLocalizer.WithCultureGet(cultureInfo, "洞天百宝");
     }
 
     public async Task Start(CancellationToken ct)
@@ -140,7 +142,8 @@ internal class GoToSereniteaPotTask
             if (teleportBtn.IsExist())
             {
                 await Delay(300, ct);
-                teleportBtn.Click();
+                // 按「用 F 键确认传送」开关决定发 VK_F 还是点击按钮（开关在茶包引擎设置里）
+                AutoTrackPath.TeleportConfirmKey.Confirm(teleportBtn);
                 await Delay(500, ct);
         
                 bool isReClickRequired = true;

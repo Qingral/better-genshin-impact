@@ -18,6 +18,8 @@ public sealed class HardwareAccelerationConfigJsonConverter : JsonConverter<Hard
             return new()
             {
                 FormatVersion = data.FormatVersion, InferenceDevice = data.InferenceDevice, CpuOcr = data.CpuOcr,
+                // ncnn 配置独立读取：优先嵌套节点，缺失时迁移旧平铺字段（细节见 NcnnConfigJson）。
+                Ncnn = NcnnConfigJson.Read(document.RootElement, options),
                 Cpu = data.Cpu!, DirectML = data.DirectML!, OpenVINO = data.OpenVINO!, Cuda = data.Cuda!, TensorRT = data.TensorRT!,
                 PaddleOcrCpu = data.PaddleOcrCpu ?? new(),
                 ValidationState = data.ValidationState, VerifiedSignature = data.VerifiedSignature ?? "",
@@ -32,6 +34,8 @@ public sealed class HardwareAccelerationConfigJsonConverter : JsonConverter<Hard
         => JsonSerializer.Serialize(writer, new SerializedConfiguration
         {
             FormatVersion = value.FormatVersion, InferenceDevice = value.InferenceDevice, CpuOcr = value.CpuOcr,
+            // ncnn 直接序列化持久化对象：public 属性即嵌套节点白名单（无循环，调优的派生属性已 [JsonIgnore]）。
+            Ncnn = value.Ncnn,
             Cpu = value.Cpu, DirectML = value.DirectML, OpenVINO = value.OpenVINO, Cuda = value.Cuda, TensorRT = value.TensorRT,
             PaddleOcrCpu = value.PaddleOcrCpu,
             ValidationState = value.ValidationState, VerifiedSignature = value.VerifiedSignature,
@@ -45,6 +49,7 @@ public sealed class HardwareAccelerationConfigJsonConverter : JsonConverter<Hard
         public int FormatVersion { get; set; }
         public InferenceDeviceType InferenceDevice { get; set; }
         public bool CpuOcr { get; set; } = true;
+        public NcnnConfig? Ncnn { get; set; }
         public InferenceEngineSettings? Cpu { get; set; }
         public PaddleOcrCpuConfig? PaddleOcrCpu { get; set; }
         public InferenceEngineSettings? DirectML { get; set; }

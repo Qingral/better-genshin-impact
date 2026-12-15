@@ -18,7 +18,6 @@ using BetterGenshinImpact.Core.Mask;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -33,7 +32,7 @@ using BetterGenshinImpact.Service.Notification.Model.Enum;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 using static Vanara.PInvoke.Kernel32;
 using static Vanara.PInvoke.User32;
-using BetterGenshinImpact.GameTask.I18n;
+using Microsoft.Extensions.Localization;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using BetterGenshinImpact.GameTask.AutoArtifactSalvage;
@@ -120,22 +119,25 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
         _resinPriorityListWhenSpecifyUse = ResinUseRecord.BuildFromDomainParam(taskParam);
 
-        this.challengeCompletedLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.ChallengeCompleted);
-        this.autoLeavingLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.AutoLeaving);
-        this.skipLocalizedString = GameTextService.Instance.Get(GameTextKeys.Common.Skip);
-        this.leyLineDisorderLocalizedString = GameTextService.Instance.Get(GameTextKeys.Domain.LeyLineDisorder);
-        this.clickanywheretocloseLocalizedString = GameTextService.Instance.Get(GameTextKeys.Common.ClickAnywhereToClose);
-        this.matchingChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.MatchingChallenge);
-        this.rapidformationString = GameTextService.Instance.Get(GameTextKeys.Domain.QuickSetup);
-        this.limitedFullyString = GameTextService.Instance.Get(GameTextKeys.Domain.LimitedTimeFullyOpen);
-        this.limitedFullyAllString = GameTextService.Instance.Get(GameTextKeys.Domain.LimitedTimeOpen);
-        this.singlePlayerChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.SinglePlayerChallenge);
-        this.startChallengeString = GameTextService.Instance.Get(GameTextKeys.Domain.StartChallenge);
-        this.retryDomainPromptPattern = GameTextService.Instance.Get(GameTextKeys.Domain.RetryPrompt);
-        this.petrifiedTreeString = GameTextService.Instance.Get(GameTextKeys.Domain.PetrifiedTree);
-        this.insufficientCountString = GameTextService.Instance.Get(GameTextKeys.Resin.Insufficient);
-        this.replenishResinString = GameTextService.Instance.Get(GameTextKeys.Resin.ReplenishOriginal);
-        this.cancelButtonString = GameTextService.Instance.Get(GameTextKeys.Common.Cancel);
+        IStringLocalizer<AutoDomainTask> stringLocalizer =
+            App.GetService<IStringLocalizer<AutoDomainTask>>() ?? throw new NullReferenceException();
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        this.challengeCompletedLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "挑战达成");
+        this.autoLeavingLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "自动退出");
+        this.skipLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "跳过");
+        this.leyLineDisorderLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "地脉异常");
+        this.clickanywheretocloseLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "点击任意位置关闭");
+        this.matchingChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "匹配挑战");
+        this.rapidformationString = stringLocalizer.WithCultureGet(cultureInfo, "快速编队");
+        this.limitedFullyString = stringLocalizer.WithCultureGet(cultureInfo, "限时全部开放");
+        this.limitedFullyAllString = stringLocalizer.WithCultureGet(cultureInfo, "限时开放");
+        this.singlePlayerChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "单人挑战");
+        this.startChallengeString = stringLocalizer.WithCultureGet(cultureInfo, "开始挑战");
+        this.retryDomainPromptPattern = stringLocalizer.WithCultureGet(cultureInfo, "是否仍要.*挑战.*秘境");
+        this.petrifiedTreeString = stringLocalizer.WithCultureGet(cultureInfo, "石化古树");
+        this.insufficientCountString = stringLocalizer.WithCultureGet(cultureInfo, "数量不足");
+        this.replenishResinString = stringLocalizer.WithCultureGet(cultureInfo, "补充原粹树脂");
+        this.cancelButtonString = stringLocalizer.WithCultureGet(cultureInfo, "取消");
     }
 
     /// <summary>
@@ -144,30 +146,24 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private static string ResolveUseButtonPattern()
     {
-        return GameTextService.Instance.Get(GameTextKeys.Common.Use);
+        IStringLocalizer<AutoDomainTask> stringLocalizer =
+            App.GetService<IStringLocalizer<AutoDomainTask>>() ?? throw new NullReferenceException();
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        return stringLocalizer.WithCultureGet(cultureInfo, "使用");
     }
-
-    /// <summary>
-    /// 树脂中文名（配置与调用方内部使用）→ 游戏文本 key
-    /// </summary>
-    private static readonly FrozenDictionary<string, string> ResinNameGameTextKeys = new Dictionary<string, string>
-    {
-        ["原粹树脂"] = GameTextKeys.Resin.Original,
-        ["浓缩树脂"] = GameTextKeys.Resin.Condensed,
-        ["须臾树脂"] = GameTextKeys.Resin.Transient,
-        ["脆弱树脂"] = GameTextKeys.Resin.Fragile,
-    }.ToFrozenDictionary();
 
     /// <summary>
     /// 解析树脂名称的本地化匹配串，同一个 idiom 用于 <see cref="PressUseResin(List{Region}, string, string)"/>。
     /// <paramref name="resinName"/> 是内部使用的中文 key（20/40 原粹树脂已在调用前折叠为"原粹树脂"）；
-    /// 未登记的名称（例如调用方已经传入本地化后的值）原样返回，因此对已本地化的调用方是无操作的、向后兼容的。
+    /// 若资源里没有对应条目（如 zh-Hans，或调用方已经传入本地化后的值），本地化器会原样回退返回入参本身，
+    /// 因此对已本地化的调用方（future PR-B）是无操作的、向后兼容的。
     /// </summary>
     private static string ResolveResinNamePattern(string resinName)
     {
-        return ResinNameGameTextKeys.TryGetValue(resinName, out var key)
-            ? GameTextService.Instance.Get(key)
-            : resinName;
+        IStringLocalizer<AutoDomainTask> stringLocalizer =
+            App.GetService<IStringLocalizer<AutoDomainTask>>() ?? throw new NullReferenceException();
+        CultureInfo cultureInfo = new CultureInfo(TaskContext.Instance().Config.OtherConfig.GameCultureInfoName);
+        return stringLocalizer.WithCultureGet(cultureInfo, resinName);
     }
 
     private static RecognitionObject GetConfirmRa(params string[] targetText)
@@ -885,13 +881,12 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         }), _ct);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    private async Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         combatScenes.BeforeTask(cts.Token);
         // 战斗操作
-        var combatTask = new Task(() =>
+        var combatTask = Task.Run(async () =>
         {
             try
             {
@@ -905,6 +900,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                     }
                 }
             }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
             catch (NormalEndException e)
             {
                 Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
@@ -916,20 +912,17 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
             }
             finally
             {
+                await cts.CancelAsync();
                 Logger.LogInformation("自动战斗线程结束");
                 InputHub.ReleaseAll();
                 AutoFightTask.FightStatusFlag = false;
             }
-        }, cts.Token);
+        });
 
         // 对局结束检测
         var domainEndTask = DomainEndDetectionTask(cts);
-        // 自动吃药
-        // var autoEatRecoveryHpTask = AutoEatRecoveryHpTask(cts.Token);
-        combatTask.Start();
-        domainEndTask.Start();
-        // autoEatRecoveryHpTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+        await Task.WhenAll(combatTask, domainEndTask);
+        _ct.ThrowIfCancellationRequested();
     }
 
     /// <summary>
@@ -938,8 +931,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task StartComboFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         // 建树已在 WalkToPressF 前汇合完成，此处 await 已完成的任务同步返回结果
         var comboTreeSession = await _comboBuildTask!;
@@ -955,24 +947,23 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
             {
                 await comboTask.Start(cts.Token);
             }
-            catch (RetryException)
-            {
-                // 复活/恢复信号必须传回 Start 的重试循环，复活后重试秘境
-                await cts.CancelAsync();
-                throw;
-            }
-            catch (OperationCanceledException)
+            catch (Exception e) when (cts.IsCancellationRequested && e is NormalEndException or OperationCanceledException)
             {
                 // 对局结束取消战斗，正常流程
             }
-            catch (Exception e)
+            // 复活信号交给 Start 的重试循环。
+            catch (Exception e) when (e is not RetryException)
             {
                 Logger.LogWarning("自动连招战斗任务异常：{Msg}", e.Message);
             }
-        }, cts.Token);
+            finally
+            {
+                await cts.CancelAsync();
+            }
+        });
 
-        domainEndTask.Start();
         await Task.WhenAll(combatTask, domainEndTask);
+        _ct.ThrowIfCancellationRequested();
     }
 
     /// <summary>
@@ -981,8 +972,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task StartJsonFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         var jsonParam = new AutoFightParam
         {
@@ -1004,24 +994,23 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
             {
                 await jsonTask.Start(cts.Token);
             }
-            catch (RetryException)
-            {
-                // 复活/恢复信号必须传回 Start 的重试循环，复活后重试秘境
-                await cts.CancelAsync();
-                throw;
-            }
-            catch (OperationCanceledException)
+            catch (Exception e) when (cts.IsCancellationRequested && e is NormalEndException or OperationCanceledException)
             {
                 // 对局结束取消战斗，正常流程
             }
-            catch (Exception e)
+            // 复活信号交给 Start 的重试循环。
+            catch (Exception e) when (e is not RetryException)
             {
                 Logger.LogWarning("JSON战斗任务异常：{Msg}", e.Message);
             }
-        }, cts.Token);
+            finally
+            {
+                await cts.CancelAsync();
+            }
+        });
 
-        domainEndTask.Start();
         await Task.WhenAll(combatTask, domainEndTask);
+        _ct.ThrowIfCancellationRequested();
     }
 
     private void EndFightWait()
@@ -1044,25 +1033,26 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private Task DomainEndDetectionTask(CancellationTokenSource cts)
     {
-        return new Task(async () =>
+        return Task.Run(async () =>
         {
             try
             {
-                while (!_ct.IsCancellationRequested)
+                while (!cts.IsCancellationRequested)
                 {
                     if (IsDomainEnd())
                     {
-                        await cts.CancelAsync();
                         break;
                     }
 
                     await Delay(1000, cts.Token);
                 }
             }
-            catch
+            catch (Exception e) when (cts.IsCancellationRequested && e is NormalEndException or OperationCanceledException) { }
+            finally
             {
+                await cts.CancelAsync();
             }
-        }, cts.Token);
+        });
     }
 
     private bool IsDomainEnd()
@@ -1091,7 +1081,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
     private Task AutoEatRecoveryHpTask(CancellationToken ct)
     {
-        return new Task(async () =>
+        return Task.Run(async () =>
         {
             if (!_config.AutoEat)
             {
@@ -1106,7 +1096,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
             try
             {
-                while (!_ct.IsCancellationRequested)
+                while (!ct.IsCancellationRequested)
                 {
                     using var capture = CaptureToRectArea();
                     if (Bv.CurrentAvatarIsLowHp(capture))
@@ -1141,39 +1131,58 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// <summary>
     /// 旋转视角后寻找石化古树
     /// </summary>
-    private Task FindPetrifiedTree()
+    private async Task FindPetrifiedTree()
     {
-        CancellationTokenSource treeCts = new();
-        _ct.Register(treeCts.Cancel);
-        // 中键回正视角
+        _ct.ThrowIfCancellationRequested();
         InputHub.Foreground.Mouse.MiddleButtonClick();
-        Sleep(900, _ct);
-
-        // 左右移动直到石化古树位于屏幕中心任务
-        var moveAvatarTask = MoveAvatarHorizontallyTask(treeCts);
-
-        // 锁定东方向视角线程
-        var lockCameraToEastTask = LockCameraToEastTask(treeCts, moveAvatarTask);
-        lockCameraToEastTask.Start();
-        return Task.WhenAll(moveAvatarTask, lockCameraToEastTask);
+        await Delay(900, _ct);
+        await RunTreeWorkersAsync(_ct, LockCameraToEastTask, MoveAvatarHorizontallyTask);
     }
 
-    private Task MoveAvatarHorizontallyTask(CancellationTokenSource treeCts)
+    private static async Task RunTreeWorkersAsync(CancellationToken ct,
+        Action<CancellationTokenSource, TaskCompletionSource> camera,
+        Func<CancellationTokenSource, TaskCompletionSource, Task> move)
     {
-        return new Task(() =>
+        using var treeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var eastReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = treeCts.Token.Register(() => eastReady.TrySetCanceled(treeCts.Token));
+
+        // 不给 Task.Run 传取消令牌，确保即使启动前取消，双方也能执行清理。
+        var lockCameraToEastTask = Task.Run(() =>
         {
-            var keyConfig = TaskContext.Instance().Config.KeyBindingsConfig;
-            var moveLeftKey = keyConfig.MoveLeft.ToVK();
-            var moveRightKey = keyConfig.MoveRight.ToVK();
-            var moveForwardKey = keyConfig.MoveForward.ToVK();
-            var captureArea = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
-            var middleX = captureArea.Width / 2;
-            var leftKeyDown = false;
-            var rightKeyDown = false;
+            try { camera(treeCts, eastReady); }
+            catch (Exception e) when (treeCts.IsCancellationRequested && e is NormalEndException or OperationCanceledException) { }
+            finally { treeCts.Cancel(); }
+        });
+        var moveAvatarTask = Task.Run(async () =>
+        {
+            try { await move(treeCts, eastReady); }
+            catch (Exception e) when (treeCts.IsCancellationRequested && e is NormalEndException or OperationCanceledException) { }
+            finally { treeCts.Cancel(); }
+        });
+
+        await Task.WhenAll(lockCameraToEastTask, moveAvatarTask);
+        ct.ThrowIfCancellationRequested();
+    }
+
+    private async Task MoveAvatarHorizontallyTask(CancellationTokenSource treeCts, TaskCompletionSource eastReady)
+    {
+        var keyConfig = TaskContext.Instance().Config.KeyBindingsConfig;
+        var moveLeftKey = keyConfig.MoveLeft.ToVK();
+        var moveRightKey = keyConfig.MoveRight.ToVK();
+        var moveForwardKey = keyConfig.MoveForward.ToVK();
+        var captureArea = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
+        var middleX = captureArea.Width / 2;
+        var leftKeyDown = false;
+        var rightKeyDown = false;
+        using var inputScope = InputHub.BeginOperation(treeCts.Token);
+        try
+        {
+            await eastReady.Task;
             var noDetectCount = 0;
             var prevKey = moveLeftKey;
             var backwardsAndForwardsCount = 0;
-            while (!_ct.IsCancellationRequested)
+            while (!treeCts.IsCancellationRequested)
             {
                 using var capture = CaptureToRectArea();
                 var treeRect = DetectTree(capture);
@@ -1242,8 +1251,10 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                             }
 
                             InputHub.Foreground.Keyboard.KeyDown(moveLeftKey);
-                            Sleep(60);
+                            leftKeyDown = true;
+                            await Delay(60, treeCts.Token);
                             InputHub.Foreground.Keyboard.KeyUp(moveLeftKey);
+                            leftKeyDown = false;
                             prevKey = moveLeftKey;
                         }
                         else if (treeMiddleX > middleX)
@@ -1254,17 +1265,18 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                             }
 
                             InputHub.Foreground.Keyboard.KeyDown(moveRightKey);
-                            Sleep(60);
+                            rightKeyDown = true;
+                            await Delay(60, treeCts.Token);
                             InputHub.Foreground.Keyboard.KeyUp(moveRightKey);
+                            rightKeyDown = false;
                             prevKey = moveRightKey;
                         }
                         else
                         {
                             InputHub.Foreground.Keyboard.KeyDown(moveForwardKey);
-                            Sleep(60);
-                            InputHub.Foreground.Keyboard.KeyUp(moveForwardKey);
-                            Sleep(500, _ct);
-                            treeCts.Cancel();
+                            try { await Delay(60, treeCts.Token); }
+                            finally { InputHub.Foreground.Keyboard.KeyUp(moveForwardKey); }
+                            await Delay(500, treeCts.Token);
                             break;
                         }
                     }
@@ -1308,18 +1320,27 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                 {
                     // 左右移动5次说明已经在树中心了
                     InputHub.Foreground.Keyboard.KeyDown(moveForwardKey);
-                    Sleep(60);
-                    InputHub.Foreground.Keyboard.KeyUp(moveForwardKey);
-                    Sleep(500, _ct);
-                    treeCts.Cancel();
+                    try { await Delay(60, treeCts.Token); }
+                    finally { InputHub.Foreground.Keyboard.KeyUp(moveForwardKey); }
+                    await Delay(500, treeCts.Token);
                     break;
                 }
 
-                Sleep(60, _ct);
+                await Delay(60, treeCts.Token);
             }
-
-            TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
-        });
+        }
+        finally
+        {
+            try
+            {
+                if (leftKeyDown) InputHub.Foreground.Keyboard.KeyUp(moveLeftKey);
+                if (rightKeyDown) InputHub.Foreground.Keyboard.KeyUp(moveRightKey);
+            }
+            finally
+            {
+                TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
+            }
+        }
     }
 
     private Rect DetectTree(ImageRegion region)
@@ -1343,12 +1364,11 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         return default;
     }
 
-    private Task LockCameraToEastTask(CancellationTokenSource cts, Task moveAvatarTask)
+    private void LockCameraToEastTask(CancellationTokenSource cts, TaskCompletionSource eastReady)
     {
-        return new Task(() =>
+        try
         {
             var continuousCount = 0; // 连续东方向次数
-            var started = false;
             while (!cts.Token.IsCancellationRequested)
             {
                 using var captureRegion = CaptureToRectArea();
@@ -1356,17 +1376,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                 CameraOrientation.DrawDirection(captureRegion, angle);
                 if (angle is >= 356 or <= 4)
                 {
-                    // 算作对准了
-                    continuousCount++;
-                    // 360 度 东方向视角
-                    if (continuousCount > 5)
-                    {
-                        if (!started && moveAvatarTask.Status != TaskStatus.Running)
-                        {
-                            started = true;
-                            moveAvatarTask.Start();
-                        }
-                    }
+                    if (++continuousCount == 6) eastReady.TrySetResult();
                 }
                 else
                 {
@@ -1396,12 +1406,13 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                     InputHub.Foreground.Mouse.MoveMouseBy(moveAngle, 0);
                 }
 
-                Sleep(100, _ct);
+                Sleep(100, cts.Token);
             }
-
-            Logger.LogInformation("锁定东方向视角线程结束");
+        }
+        finally
+        {
             TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
-        });
+        }
     }
 
     /// <summary>

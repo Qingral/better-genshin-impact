@@ -6,10 +6,16 @@
       "roi": "rect(1440 * s, ch - 120 * s, 100 * s, 120 * s)",
       "draw": false
     },
+    "TeleportUnavailablePrompt": {
+      "type": "TemplateMatch",
+      "template": "TeleportUnavailablePrompt.png",
+      "roi": "rect(1440 * s, ch - 120 * s, 100 * s, 120 * s)",
+      "draw": false
+    },
     "MapScaleButton": {
       "type": "TemplateMatch",
       "template": "MapScaleButton.png",
-      "roi": "rect(35 * s, 440 * s, 35 * s, 200 * s)",
+      "roi": "rect(30 * s, 440 * s, 40 * s, 200 * s)",
       "useMask": true,
       "maskColor": "#000000",
       "draw": false
@@ -23,7 +29,7 @@
     "MapSettingsButton": {
       "type": "TemplateMatch",
       "template": "MapSettingsButton.png",
-      "roi": "rect(33 * s, ch - 84 * s, 48 * s, 48 * s)",
+      "roi": "rect(25 * s, 990 * s, 58 * s, 62 * s)",
       "draw": false
     },
     "MapChoose": {

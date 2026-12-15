@@ -277,6 +277,16 @@ public partial class AllConfig : ObservableObject
     public TpConfig TpConfig { get; set; } = new();
 
     /// <summary>
+    /// 茶包版快速拖动传送引擎的专属参数（与 TpConfig 完全隔离，互不影响）。
+    /// </summary>
+    public TpTaskFastDragConfig TpTaskFastDragConfig { get; set; } = new();
+
+    /// <summary>
+    /// 基米传送引擎（Gemini）的专属参数（与 TpConfig / TpTaskFastDragConfig 完全隔离）。
+    /// </summary>
+    public TpTaskGeminiConfig TpTaskGeminiConfig { get; set; } = new();
+
+    /// <summary>
     /// 开发者配置
     /// </summary>
     public DevConfig DevConfig { get; set; } = new();

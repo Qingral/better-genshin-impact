@@ -24,6 +24,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
+using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoStygianOnslaught;
 using BetterGenshinImpact.GameTask.Common;
 
@@ -102,7 +103,7 @@ public class Dispatcher
     public async Task RunTask(SoloTask soloTask, CancellationTokenSource customCts)
     {
         // 创建链接的取消令牌源，任何一个取消都会触发
-        CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             customCts.Token,
             CancellationContext.Instance.Cts.Token);
         await RunTask(soloTask, linkedCts.Token);
@@ -185,7 +186,7 @@ public class Dispatcher
                 return null;
 
             case "AutoFight":
-                await new AutoFightHandler().RunAsyncByScript(cancellationToken, null, _config);
+                await new AutoFightHandler().RunAsyncByScript(cancellationToken, null, _config, customCt.HasValue);
                 return null;
 
             case "AutoDomain":
@@ -317,6 +318,32 @@ public class Dispatcher
         return GetLinkedCancellationTokenSource().Token;
     }
     
+    /// <summary>
+    /// 获取自动拾取记录（仅莫版拾取路径产生：拾取交互时的物品名 + 时间戳）并清空记录。
+    /// JS 侧用法（兼容旧版 C#，旧版无此方法时返回空数组不报错）：
+    /// <code>
+    /// const records = dispatcher.getPickRecords?.() ?? [];
+    /// for (const r of records) {
+    ///     log.info(`拾取: ${r.Name} @ ${r.Time}`);
+    /// }
+    /// </code>
+    /// </summary>
+    public object[] GetPickRecords()
+    {
+        var records = AutoPickRecordStore.Drain();
+        var result = new object[records.Length];
+        for (var i = 0; i < records.Length; i++)
+        {
+            dynamic expando = new ExpandoObject();
+            var dict = (IDictionary<string, object>)expando;
+            dict["Time"] = records[i].Time.ToString("yyyy-MM-dd HH:mm:ss.fff");
+            dict["Name"] = records[i].Name;
+            result[i] = expando;
+        }
+
+        return result;
+    }
+
     /// <summary>  
     /// 运行自动秘境任务
     /// </summary>  
@@ -365,6 +392,8 @@ public class Dispatcher
         }  
   
         CancellationToken cancellationToken = customCt ?? CancellationContext.Instance.Cts.Token;  
+        if (customCt.HasValue && param.CombatStrategyPath != AutoFightParam.ComboStrategyName)
+            param = param.ForExternalEndControl();
         var factory = GameTask.AutoFight.Factory.CombatTaskFactoryProvider.GetFactory(param.CombatStrategyPath);
         var fightTask = factory.CreateTask(param);
         await fightTask.Start(cancellationToken);  

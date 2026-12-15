@@ -14,9 +14,9 @@ namespace BetterGenshinImpact.GameTask.AutoPathing.Handler;
 internal class AutoFightHandler : IActionHandler
 {
     private readonly ILogger<AutoFightHandler> _logger = App.GetLogger<AutoFightHandler>();
-    public async Task RunAsyncByScript(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null)
+    public async Task RunAsyncByScript(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null, bool isCustomCts = false)
     {
-        await StartFight(ct, config,waypointForTrack);
+        await StartFight(ct, config, waypointForTrack, isCustomCts);
     }
 
     public async Task RunAsync(CancellationToken ct, WaypointForTrack? waypointForTrack = null, object? config = null)
@@ -24,11 +24,11 @@ internal class AutoFightHandler : IActionHandler
         await StartFight(ct, config,waypointForTrack);
     }
 
-    private async Task StartFight(CancellationToken ct, object? config = null , WaypointForTrack? waypointForTrack = null)
+    private async Task StartFight(CancellationToken ct, object? config = null , WaypointForTrack? waypointForTrack = null, bool isCustomCts = false)
     {
         TaskControl.Logger.LogInformation("执行 {Text}", "自动战斗");
         // 爷们要战斗
-        AutoFightParam taskParams = null;
+        AutoFightParam taskParams;
         if (config is PathingPartyConfig { Enabled: true, AutoFightEnabled: true } partyConfig)
         {
             //替换配置为地图追踪
@@ -39,6 +39,9 @@ internal class AutoFightHandler : IActionHandler
         {
             taskParams = new AutoFightParam(GetFightStrategy(), TaskContext.Instance().Config.AutoFightConfig);
         }
+
+        if (isCustomCts && taskParams.CombatStrategyPath != AutoFightParam.ComboStrategyName)
+            taskParams.FightFinishDetectEnabled = false;
 
         //根据怪物标签，调整拾取配置
         if (waypointForTrack!=null && waypointForTrack.EnableMonsterLootSplit)
@@ -76,8 +79,8 @@ internal class AutoFightHandler : IActionHandler
 
     private AutoFightParam GetFightAutoFightParam(AutoFightConfig? config)
     {
-        AutoFightParam autoFightParam = new AutoFightParam(GetFightStrategy(config), config);
-        return autoFightParam;
+        config ??= TaskContext.Instance().Config.AutoFightConfig;
+        return new AutoFightParam(GetFightStrategy(config), config);
     }
 
     private string GetFightStrategy(AutoFightConfig config)
