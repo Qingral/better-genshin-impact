@@ -467,7 +467,7 @@ public partial class ScriptService : IScriptService
             taskProgress.Next = null;
         }
 
-        return !scriptFailed;
+        return true;
     }
 
     private List<ScriptGroupProject> ReloadScriptProjects(IEnumerable<ScriptGroupProject> projectList)

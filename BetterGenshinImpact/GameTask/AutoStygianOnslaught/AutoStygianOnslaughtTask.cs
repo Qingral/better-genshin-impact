@@ -963,49 +963,55 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         page.Click(pos.x, pos.y);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    private async Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
         CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var reg = _ct.Register(cts.Cancel);
         combatScenes.BeforeTask(cts.Token);
-
-        var combatTask = new Task(() =>
+        try
         {
-            try
+            var combatTask = new Task(() =>
             {
-                AutoFightTask.FightStatusFlag = true;
-                while (!cts.Token.IsCancellationRequested)
+                try
                 {
-                    for (var i = 0; i < combatCommands.Count; i++)
+                    AutoFightTask.FightStatusFlag = true;
+                    while (!cts.Token.IsCancellationRequested)
                     {
-                        var command = combatCommands[i];
-                        var lastCommand = i == 0 ? command : combatCommands[i - 1];
-                        command.Execute(combatScenes, lastCommand);
+                        for (var i = 0; i < combatCommands.Count; i++)
+                        {
+                            var command = combatCommands[i];
+                            var lastCommand = i == 0 ? command : combatCommands[i - 1];
+                            command.Execute(combatScenes, lastCommand);
+                        }
                     }
                 }
-            }
-            catch (NormalEndException e)
-            {
-                Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e.Message);
-                throw;
-            }
-            finally
-            {
-                Logger.LogInformation("自动战斗线程结束");
-                InputHub.ReleaseAll();
-                InputHub.Foreground.Mouse.LeftButtonUp();
-                AutoFightTask.FightStatusFlag = false;
-            }
-        }, cts.Token);
+                catch (NormalEndException e)
+                {
+                    Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
+                }
+                catch (Exception e)
+                {
+                    Logger.LogWarning(e.Message);
+                    throw;
+                }
+                finally
+                {
+                    Logger.LogInformation("自动战斗线程结束");
+                    InputHub.ReleaseAll();
+                    InputHub.Foreground.Mouse.LeftButtonUp();
+                    AutoFightTask.FightStatusFlag = false;
+                }
+            }, cts.Token);
 
-        var domainEndTask = DomainEndDetectionTask(cts);
-        combatTask.Start();
-        domainEndTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+            var domainEndTask = DomainEndDetectionTask(cts);
+            combatTask.Start();
+            domainEndTask.Start();
+            await Task.WhenAll(combatTask, domainEndTask);
+        }
+        finally
+        {
+            combatScenes.BeforeTask(_ct);
+        }
     }
 
     /// <summary>

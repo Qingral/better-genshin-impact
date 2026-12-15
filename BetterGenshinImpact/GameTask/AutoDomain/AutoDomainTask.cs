@@ -885,44 +885,51 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
         combatScenes.BeforeTask(cts.Token);
-        // 战斗操作
-        var combatTask = Task.Run(async () =>
+        try
         {
-            try
+            // 战斗操作
+            var combatTask = Task.Run(async () =>
             {
-                AutoFightTask.FightStatusFlag = true;
-                while (!cts.Token.IsCancellationRequested)
+                try
                 {
-                    // 通用化战斗策略
-                    foreach (var command in combatCommands)
+                    AutoFightTask.FightStatusFlag = true;
+                    while (!cts.Token.IsCancellationRequested)
                     {
-                        command.Execute(combatScenes);
+                        // 通用化战斗策略
+                        foreach (var command in combatCommands)
+                        {
+                            command.Execute(combatScenes);
+                        }
                     }
                 }
-            }
-            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
-            catch (NormalEndException e)
-            {
-                Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e.Message);
-                throw;
-            }
-            finally
-            {
-                await cts.CancelAsync();
-                Logger.LogInformation("自动战斗线程结束");
-                InputHub.ReleaseAll();
-                AutoFightTask.FightStatusFlag = false;
-            }
-        });
+                catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+                catch (NormalEndException e)
+                {
+                    Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
+                }
+                catch (Exception e)
+                {
+                    Logger.LogWarning(e.Message);
+                    throw;
+                }
+                finally
+                {
+                    await cts.CancelAsync();
+                    Logger.LogInformation("自动战斗线程结束");
+                    InputHub.ReleaseAll();
+                    AutoFightTask.FightStatusFlag = false;
+                }
+            });
 
-        // 对局结束检测
-        var domainEndTask = DomainEndDetectionTask(cts);
-        await Task.WhenAll(combatTask, domainEndTask);
-        _ct.ThrowIfCancellationRequested();
+            // 对局结束检测
+            var domainEndTask = DomainEndDetectionTask(cts);
+            await Task.WhenAll(combatTask, domainEndTask);
+            _ct.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            combatScenes.BeforeTask(_ct);
+        }
     }
 
     /// <summary>
