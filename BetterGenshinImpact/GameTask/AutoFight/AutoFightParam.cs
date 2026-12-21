@@ -22,6 +22,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         public int AsyncDetectIntervalMs = 60;
         public int AsyncDetectDelayMs = 40;
         public int WaveRecheckMs = 500;
+        public bool AsyncFightEndVerboseLog = false;
         public bool FastCheckEnabled = false;
         public string FastCheckParams = "";
         public bool CheckAfterSwitchAvatar = false;
@@ -243,6 +244,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         FinishDetectConfig.AsyncDetectIntervalMs = autoFightConfig.FinishDetectConfig.AsyncDetectIntervalMs;
         FinishDetectConfig.AsyncDetectDelayMs = autoFightConfig.FinishDetectConfig.AsyncDetectDelayMs;
         FinishDetectConfig.WaveRecheckMs = autoFightConfig.FinishDetectConfig.WaveRecheckMs;
+        FinishDetectConfig.AsyncFightEndVerboseLog = autoFightConfig.FinishDetectConfig.AsyncFightEndVerboseLog;
         FinishDetectConfig.FastCheckEnabled = autoFightConfig.FinishDetectConfig.FastCheckEnabled;
         FinishDetectConfig.FastCheckParams = autoFightConfig.FinishDetectConfig.FastCheckParams;
         FinishDetectConfig.CheckAfterSwitchAvatar = autoFightConfig.FinishDetectConfig.CheckAfterSwitchAvatar;

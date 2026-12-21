@@ -142,7 +142,7 @@ public sealed class TpTaskGemini
 
         _zoomExecutor = new MapZoomExecutor(_tpConfig, _settings, _delays, TryGetBigMapZoomLevel, _logger, _ct);
         _dragExecutor = new MapDragExecutor(_effectiveMapScaleFactor, _settings, _delays, _assets, _mapMatchingMethod, _logger, _ct);
-        _areaSwitchExecutor = new AreaSwitchExecutor(_delays, _assets, _switchAreaAssets, _cultureInfo, _logger, _ct);
+        _areaSwitchExecutor = new AreaSwitchExecutor(_delays, _assets, _switchAreaAssets, _cultureInfo, _logger, _ct, _settings.VerboseLogEnabled);
         _confirmExecutor = new TeleportConfirmExecutor(_config, _delays, _assets, _welkinTask, _logger, _ct);
 
         InputHub.Foreground.Mouse.LeftButtonUp();
@@ -290,7 +290,7 @@ public sealed class TpTaskGemini
 
         if (opened)
         {
-            diagnostics.Log(_logger, _ct);
+            diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled);
         }
     }
 
@@ -300,7 +300,7 @@ public sealed class TpTaskGemini
     {
         var diagnostics = new BigMapOpenDiagnostics(_settings.UseFastOpenMap);
         await CheckInBigMapUiInternal(retryCount, mapName, diagnostics);
-        diagnostics.Log(_logger, _ct);
+        diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled);
     }
 
     public async Task<(double, double)> Tp(double tpX, double tpY, string mapName = "Teyvat", bool force = false, bool requireLoadingScreen = false)
@@ -741,8 +741,12 @@ public sealed class TpTaskGemini
                 miniResult = null;
                 pendingGroundSwitch = false;
                 latestOcclusions = null;
-                _logger.LogInformation("[GeminiSwitch] 右下角地区 {RawArea}（{MatchedArea}），切换到 {TargetMap}",
-                    bottomRight.RawText, bottomRight.AreaName, mapName);
+                if (_settings.VerboseLogEnabled)
+                    _logger.LogInformation("[GeminiSwitch] 右下角地区 {RawArea}（{MatchedArea}），切换到 {TargetMap}",
+                        bottomRight.RawText, bottomRight.AreaName, mapName);
+                else
+                    _logger.LogDebug("[GeminiSwitch] 右下角地区 {RawArea}（{MatchedArea}），切换到 {TargetMap}",
+                        bottomRight.RawText, bottomRight.AreaName, mapName);
             }
             else if (miniResult is not null && areaPriorCenter is Point2f areaCenter)
             {
@@ -3557,7 +3561,7 @@ public sealed class TpTaskGemini
         {
             if (diagnostics.InspectInitialFrame(TryInspectOpenedMapFrame(raInit, onOpened, diagnostics)))
             {
-                diagnostics.Log(_logger, _ct);
+                diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled);
                 return;
             }
         }
@@ -3591,7 +3595,7 @@ public sealed class TpTaskGemini
                 return false;
             }
 
-            diagnostics.Log(_logger, _ct, escRecoveryCount);
+            diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled, escRecoveryCount);
             return true;
         }
 
@@ -3865,7 +3869,7 @@ public sealed class TpTaskGemini
             }
         }
 
-        public void Log(ILogger logger, CancellationToken ct, int escCount = 0)
+        public void Log(ILogger logger, CancellationToken ct, bool verboseLog = false, int escCount = 0)
         {
             ct.ThrowIfCancellationRequested();
             string message = "[GeminiOpen] total={TotalMs:0}ms pressCount={PressCount} alreadyOpen={AlreadyOpen} firstHit={FirstHitMs:0}ms multiPressConfirm={MultiPressConfirm} confirm={ConfirmMs:0}ms escCount={EscCount}";
@@ -3877,14 +3881,23 @@ public sealed class TpTaskGemini
             double totalMs = Stopwatch.GetElapsedTime(_startTick).TotalMilliseconds;
             if (PressCount > 0)
             {
-                logger.LogInformation(message + " sinceLastPress={SinceLastPressMs:0}ms",
-                    totalMs, PressCount, _alreadyOpen == true, _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0,
-                    escCount, _sinceLastPressMs);
+                if (verboseLog)
+                    logger.LogInformation(message + " sinceLastPress={SinceLastPressMs:0}ms",
+                        totalMs, PressCount, _alreadyOpen == true, _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0,
+                        escCount, _sinceLastPressMs);
+                else
+                    logger.LogDebug(message + " sinceLastPress={SinceLastPressMs:0}ms",
+                        totalMs, PressCount, _alreadyOpen == true, _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0,
+                        escCount, _sinceLastPressMs);
             }
             else
             {
-                logger.LogInformation(message, totalMs, PressCount, _alreadyOpen == true,
-                    _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0, escCount);
+                if (verboseLog)
+                    logger.LogInformation(message, totalMs, PressCount, _alreadyOpen == true,
+                        _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0, escCount);
+                else
+                    logger.LogDebug(message, totalMs, PressCount, _alreadyOpen == true,
+                        _firstHitMs, _confirmMs.HasValue, _confirmMs ?? 0, escCount);
             }
         }
     }

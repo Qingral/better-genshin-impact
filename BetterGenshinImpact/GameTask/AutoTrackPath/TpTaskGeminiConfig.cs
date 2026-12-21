@@ -89,6 +89,9 @@ public partial class TpTaskGeminiConfig : ObservableValidator
     private bool _debugProbeMode = false;
 
     [ObservableProperty]
+    private bool _verboseLogEnabled = false;
+
+    [ObservableProperty]
     private double _costSwitchAreaMs = DefaultCostSwitchAreaMs;
 
     [ObservableProperty]
@@ -137,6 +140,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
             EnableParallelMiniMapLocate = EnableParallelMiniMapLocate,
             UseFastOpenMap = UseFastOpenMap,
             DebugProbeMode = DebugProbeMode,
+            VerboseLogEnabled = VerboseLogEnabled,
             CostSwitchAreaMs = ClampFinite(CostSwitchAreaMs, 50.0, 5000.0, DefaultCostSwitchAreaMs),
             CostZoomSliderBaseMs = ClampFinite(CostZoomSliderBaseMs, 30.0, 3000.0, DefaultCostZoomSliderBaseMs),
             CostZoomWheelBaseMs = ClampFinite(CostZoomWheelBaseMs, 20.0, 2000.0, DefaultCostZoomWheelBaseMs),
@@ -162,6 +166,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
         EnableParallelMiniMapLocate = true;
         UseFastOpenMap = false;
         DebugProbeMode = false;
+        VerboseLogEnabled = false;
         CostSwitchAreaMs = DefaultCostSwitchAreaMs;
         CostZoomSliderBaseMs = DefaultCostZoomSliderBaseMs;
         CostZoomWheelBaseMs = DefaultCostZoomWheelBaseMs;

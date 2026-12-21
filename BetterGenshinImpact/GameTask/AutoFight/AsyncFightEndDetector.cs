@@ -103,6 +103,12 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
         return best with { MaxCandidateArea = maxArea };
     }
 
+    private void LogVerbose(string message, params object?[] args)
+    {
+        if (config.AsyncFightEndVerboseLog) Logger.LogInformation(message, args);
+        else Logger.LogDebug(message, args);
+    }
+
     public async Task RunAsync(int waveIndex = 1)
     {
         var ct = context.FightToken;
@@ -111,13 +117,13 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
         var block = waveIndex == 1 ? config.AsyncBlockCheckBeforeBattleSeconds : 0;
         try
         {
-            Logger.LogInformation("异步战斗结束检测 {StrategyKind} 间隔={IntervalMs}ms 延迟={DelayMs}ms 阻断={BlockSeconds}s",
+            LogVerbose("异步战斗结束检测 {StrategyKind} 间隔={IntervalMs}ms 延迟={DelayMs}ms 阻断={BlockSeconds}s",
                 context.StrategyKind, interval, delay, block);
             if (block > 0)
             {
-                Logger.LogInformation("开战阻断开始，等待 {BlockSeconds}s", block);
+                LogVerbose("开战阻断开始，等待 {BlockSeconds}s", block);
                 await Task.Delay(TimeSpan.FromSeconds(block), ct);
-                Logger.LogInformation("开战阻断结束");
+                LogVerbose("开战阻断结束");
             }
 
             bool? wasVisible = null;
@@ -142,7 +148,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
                             {
                                 context.PreHiddenDiamondHitCount++;
                                 context.DiamondHitCount++;
-                                Logger.LogInformation("pre帧白菱形命中 round={Round} preBgr={PreBgr} diamond={Diamond}",
+                                LogVerbose("pre帧白菱形命中 round={Round} preBgr={PreBgr} diamond={Diamond}",
                                     round, preBgr, diamond.ToString());
                                 InterruptLoading(ct);
                                 return;
@@ -153,7 +159,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
                 context.TotalSampleCostMs += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
 
                 if (visible != wasVisible && wasVisible.HasValue)
-                    Logger.LogInformation("探测前派蒙{State} elapsedMs={ElapsedMs} preBgr={PreBgr} msSinceLastBurst={BurstMs}",
+                    LogVerbose("探测前派蒙{State} elapsedMs={ElapsedMs} preBgr={PreBgr} msSinceLastBurst={BurstMs}",
                         visible ? "恢复" : "消失", context.FightStopwatch.ElapsedMilliseconds, preBgr, context.GetMsSinceLastBurst());
                 wasVisible = visible;
                 if (!visible)
@@ -188,7 +194,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
         {
             if (!IsPaimonVisible(pre.SrcMat, out var bgr))
             {
-                Logger.LogInformation("分波终检前派蒙不可见，恢复战斗探测 preBgr={PreBgr}", bgr);
+                LogVerbose("分波终检前派蒙不可见，恢复战斗探测 preBgr={PreBgr}", bgr);
                 return false;
             }
         }
@@ -212,7 +218,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
             if (IsPaimonVisible(post.SrcMat, out var postBgr))
             {
                 if (step > 0)
-                    Logger.LogInformation("复查派蒙恢复，继续战斗 step={Step} actualDelayMs={Delay:F1}", step, actualDelay);
+                    LogVerbose("复查派蒙恢复，继续战斗 step={Step} actualDelayMs={Delay:F1}", step, actualDelay);
                 else if (isFinalRecheck)
                 {
                     if (actualDelay < 120)
@@ -220,10 +226,10 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
                         delay = Math.Min(40, (int)Math.Ceiling(120 - actualDelay));
                         continue;
                     }
-                    Logger.LogInformation("分波终检换队被拒，判定为新波次重新进战 actualDelayMs={Delay:F1} postBgr={Bgr}", actualDelay, postBgr);
+                    LogVerbose("分波终检换队被拒，判定为新波次重新进战 actualDelayMs={Delay:F1} postBgr={Bgr}", actualDelay, postBgr);
                 }
                 else if (round % 20 == 0)
-                    Logger.LogInformation("异步探测 round={Round} preHidden={PreHidden} 平均前帧采样={AverageMs:F2}ms msSinceLastBurst={BurstMs}",
+                    LogVerbose("异步探测 round={Round} preHidden={PreHidden} 平均前帧采样={AverageMs:F2}ms msSinceLastBurst={BurstMs}",
                         round, context.PreHiddenCount, context.TotalSampleCostMs / round, context.GetMsSinceLastBurst());
                 return false;
             }
@@ -236,28 +242,28 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
                 if (diamond.Matched) context.DiamondHitCount++;
                 if (step > 0) context.FallbackHitCount++;
                 if (isFinalRecheck)
-                    Logger.LogInformation("分波终检确认脱战 actualDelayMs={Delay:F1} diamond={Diamond} step={Step}", actualDelay, diamond.ToString(), step);
+                    LogVerbose("分波终检确认脱战 actualDelayMs={Delay:F1} diamond={Diamond} step={Step}", actualDelay, diamond.ToString(), step);
                 else
-                    Logger.LogInformation("读条命中 round={Round} step={Step} actualDelayMs={Delay:F1} postBgr={PostBgr} diamond={Diamond}",
+                    LogVerbose("读条命中 round={Round} step={Step} actualDelayMs={Delay:F1} postBgr={PostBgr} diamond={Diamond}",
                         round, step, actualDelay, postBgr, diamond.ToString());
                 return InterruptLoading(ct, isFinalRecheck);
             }
 
             if (step == 0)
             {
-                Logger.LogInformation("派蒙消失但菱形未命中 round={Round} actualDelayMs={Delay:F1} postBgr={PostBgr} diamond={Diamond} msSinceLastBurst={BurstMs}",
+                LogVerbose("派蒙消失但菱形未命中 round={Round} actualDelayMs={Delay:F1} postBgr={PostBgr} diamond={Diamond} msSinceLastBurst={BurstMs}",
                     round, actualDelay, postBgr, diamond.ToString(), context.GetMsSinceLastBurst());
                 if (await HandleReviveAsync(post, ct)) return false;
                 if (!isFinalRecheck && context.IsInBurstSuppressWindow())
                 {
                     context.BurstFilteredCount++;
-                    Logger.LogInformation("命中大招保护窗，判定为五星元素爆发特写，忽略");
+                    LogVerbose("命中大招保护窗，判定为五星元素爆发特写，忽略");
                     return false;
                 }
             }
             if (step == 3)
             {
-                Logger.LogInformation("180ms 兜底无读条特征，按非战斗界面/未知动画忽略");
+                LogVerbose("180ms 兜底无读条特征，按非战斗界面/未知动画忽略");
                 return false;
             }
             step++;
@@ -306,7 +312,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
         finally
         {
             context.RecoverElapsedMs = (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            Logger.LogInformation("战后派蒙恢复={Recovered} 分波终检={Final} recoverMs={Ms}", recovered, isFinalRecheck, context.RecoverElapsedMs);
+            LogVerbose("战后派蒙恢复={Recovered} 分波终检={Final} recoverMs={Ms}", recovered, isFinalRecheck, context.RecoverElapsedMs);
         }
     }
 

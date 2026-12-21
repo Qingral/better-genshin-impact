@@ -863,7 +863,8 @@ internal sealed class TeleportConfirmExecutor
 
         async Task<OptionCandidate> ClickAsync(ImageRegion frame, OptionCandidate candidate)
         {
-            _logger.LogInformation("传送：点击 {Option} (type={Type})", candidate.Text, candidate.IconType);
+            _logger.LogInformation("传送：点击 {Option}", candidate.Text);
+            _logger.LogDebug("传送点击类型: {Option} (type={Type})", candidate.Text, candidate.IconType);
             using var clickRa = frame.DeriveCrop(candidate.ClickRect);
             await FastInputHelper.FastClickRegionAsync(clickRa, preDownMs: preDownMs ?? _delays.OptionListClickPreDownMs,
                 holdMs: _delays.ClickHoldMs, _ct);

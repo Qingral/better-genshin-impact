@@ -33,6 +33,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         [ObservableProperty] private int _asyncDetectIntervalMs = 60;
         [ObservableProperty] private int _asyncDetectDelayMs = 40;
         [ObservableProperty] private int _waveRecheckMs = 500;
+        [ObservableProperty] private bool _asyncFightEndVerboseLog = false;
         [ObservableProperty] private bool _fastCheckEnabled = false;
         [ObservableProperty] private bool _rotateFindEnemyEnabled = false;
         [ObservableProperty] private string _fastCheckParams = "";
@@ -92,6 +93,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         FinishDetectConfig.AsyncDetectIntervalMs = source.FinishDetectConfig.AsyncDetectIntervalMs;
         FinishDetectConfig.AsyncDetectDelayMs = source.FinishDetectConfig.AsyncDetectDelayMs;
         FinishDetectConfig.WaveRecheckMs = source.FinishDetectConfig.WaveRecheckMs;
+        FinishDetectConfig.AsyncFightEndVerboseLog = source.FinishDetectConfig.AsyncFightEndVerboseLog;
         FinishDetectConfig.BlockCheckBeforeBattleSeconds = source.FinishDetectConfig.BlockCheckBeforeBattleSeconds;
         FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds = source.FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds;
         FinishDetectConfig.PaimonEndCheckEnabled = source.FinishDetectConfig.PaimonEndCheckEnabled;
@@ -140,6 +142,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
             AsyncDetectIntervalMs = FinishDetectConfig.AsyncDetectIntervalMs,
             AsyncDetectDelayMs = FinishDetectConfig.AsyncDetectDelayMs,
             WaveRecheckMs = FinishDetectConfig.WaveRecheckMs,
+            AsyncFightEndVerboseLog = FinishDetectConfig.AsyncFightEndVerboseLog,
             BlockCheckBeforeBattleSeconds = FinishDetectConfig.BlockCheckBeforeBattleSeconds,
             AsyncBlockCheckBeforeBattleSeconds = FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds,
             PaimonEndCheckEnabled = FinishDetectConfig.PaimonEndCheckEnabled,

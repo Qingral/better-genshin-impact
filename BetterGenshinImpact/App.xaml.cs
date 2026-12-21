@@ -421,6 +421,8 @@ public partial class App : Application
         }
         finally
         {
+            // BetterGI 先于游戏退出时，写回启动游戏前临时关闭的 Windows 自动 HDR
+            RunExitStep(() => _ = WindowsAutoHdrRegistryHelper.Restore());
             RunExitStep(_host.Dispose);
             NcnnShim.TryDestroyGpuInstance();
             RunExitStep(Log.CloseAndFlush);

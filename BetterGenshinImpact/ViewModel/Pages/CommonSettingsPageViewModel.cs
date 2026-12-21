@@ -302,7 +302,7 @@ public partial class CommonSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void OnOpenTpGeminiSettings()
     {
-        new TpGeminiSettingsWindow(Config.TpTaskGeminiConfig)
+        new TpGeminiSettingsWindow(Config.TpTaskGeminiConfig, Config.TpConfig)
         {
             Owner = System.Windows.Application.Current.MainWindow
         }.ShowDialog();

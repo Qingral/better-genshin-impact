@@ -55,7 +55,10 @@ internal static class FightRunner
                             using var preInput = InputHub.BeginOperation(fightCtx.FightToken);
                             await prepare();
                             ct.ThrowIfCancellationRequested();
-                            Logger.LogInformation("JSON PreActions 已完成，从现在开始计时并应用开战阻断");
+                            if (param.FinishDetectConfig.AsyncFightEndVerboseLog)
+                                Logger.LogInformation("JSON PreActions 已完成，从现在开始计时并应用开战阻断");
+                            else
+                                Logger.LogDebug("JSON PreActions 已完成，从现在开始计时并应用开战阻断");
                         }
 
                         fightCtx.MarkBattleStart();
@@ -91,8 +94,12 @@ internal static class FightRunner
                 var elapsed = recoveredElapsedMs - firstDetectElapsedMs;
                 var waitMs = (int)Math.Max(config.WaveRecheckMs - elapsed, 80);
                 if (recoveredElapsedMs + waitMs >= timeoutMs) break;
-                Logger.LogInformation("进入分波复核 wave={Wave} targetWindowMs={Window} alreadyElapsedMs={Elapsed} extraWaitMs={Wait}",
-                    waveIndex, config.WaveRecheckMs, elapsed, waitMs);
+                if (config.AsyncFightEndVerboseLog)
+                    Logger.LogInformation("进入分波复核 wave={Wave} targetWindowMs={Window} alreadyElapsedMs={Elapsed} extraWaitMs={Wait}",
+                        waveIndex, config.WaveRecheckMs, elapsed, waitMs);
+                else
+                    Logger.LogDebug("进入分波复核 wave={Wave} targetWindowMs={Window} alreadyElapsedMs={Elapsed} extraWaitMs={Wait}",
+                        waveIndex, config.WaveRecheckMs, elapsed, waitMs);
                 await Task.Delay(waitMs, ct);
                 if (timer.ElapsedMilliseconds >= timeoutMs) break;
                 if (await detector.VerifyStillOutOfCombatAsync(ct))
@@ -104,7 +111,10 @@ internal static class FightRunner
                 ct.ThrowIfCancellationRequested();
                 if (timer.ElapsedMilliseconds >= timeoutMs) break;
                 fightCtx.WaveReenterCount++;
-                Logger.LogInformation("分波复核检测到新波次进战，立刻重开第 {Wave} 波战斗", waveIndex + 1);
+                if (config.AsyncFightEndVerboseLog)
+                    Logger.LogInformation("分波复核检测到新波次进战，立刻重开第 {Wave} 波战斗", waveIndex + 1);
+                else
+                    Logger.LogDebug("分波复核检测到新波次进战，立刻重开第 {Wave} 波战斗", waveIndex + 1);
                 fightCtx.ResetForNextWave();
             }
 
@@ -120,7 +130,7 @@ internal static class FightRunner
         }
         finally
         {
-            LogSummary(fightCtx);
+            LogSummary(fightCtx, config.AsyncFightEndVerboseLog);
             if (experience != null)
             {
                 using (experience)
@@ -241,14 +251,27 @@ internal static class FightRunner
         return (attempt, retry);
     }
 
-    private static void LogSummary(FightExecutionContext ctx)
+    private static void LogSummary(FightExecutionContext ctx, bool verboseLog)
     {
         var stopMs = ctx.CancelIssuedElapsedMs >= 0 && ctx.StrategyStoppedElapsedMs >= ctx.CancelIssuedElapsedMs
             ? ctx.StrategyStoppedElapsedMs - ctx.CancelIssuedElapsedMs : -1;
-        Logger.LogInformation("{StrategyKind} 战斗结束 原因={Reason} totalMs={TotalMs} strategyStopMs={StopMs} recoverMs={RecoverMs} ESC={Esc} 探测轮数={Rounds} PreHidden={Hidden} VanishHit={Vanish} DiamondHit={Diamond} FallbackHit={Fallback} BurstFiltered={Burst} ReviveHandled={Revive} SkippedCheck={Skipped} PreHiddenDiamondHit={PreDiamond} WaveReenter={Reenter}",
-            ctx.StrategyKind, ctx.EndReason, ctx.FightStopwatch.ElapsedMilliseconds, stopMs, ctx.RecoverElapsedMs,
-            ctx.UsedEscFallback, ctx.ProbeRounds, ctx.PreHiddenCount, ctx.VanishHitCount, ctx.DiamondHitCount,
-            ctx.FallbackHitCount, ctx.BurstFilteredCount, ctx.ReviveHandledCount, ctx.SkippedCheckCount,
-            ctx.PreHiddenDiamondHitCount, ctx.WaveReenterCount);
+        if (verboseLog)
+        {
+            Logger.LogInformation("{StrategyKind} 战斗结束 原因={Reason} totalMs={TotalMs} strategyStopMs={StopMs} recoverMs={RecoverMs} ESC={Esc} 探测轮数={Rounds} PreHidden={Hidden} VanishHit={Vanish} DiamondHit={Diamond} FallbackHit={Fallback} BurstFiltered={Burst} ReviveHandled={Revive} SkippedCheck={Skipped} PreHiddenDiamondHit={PreDiamond} WaveReenter={Reenter}",
+                ctx.StrategyKind, ctx.EndReason, ctx.FightStopwatch.ElapsedMilliseconds, stopMs, ctx.RecoverElapsedMs,
+                ctx.UsedEscFallback, ctx.ProbeRounds, ctx.PreHiddenCount, ctx.VanishHitCount, ctx.DiamondHitCount,
+                ctx.FallbackHitCount, ctx.BurstFilteredCount, ctx.ReviveHandledCount, ctx.SkippedCheckCount,
+                ctx.PreHiddenDiamondHitCount, ctx.WaveReenterCount);
+        }
+        else
+        {
+            Logger.LogInformation("{StrategyKind} 战斗结束：原因={Reason}，耗时={TotalMs}ms（归位={RecoverMs}ms）",
+                ctx.StrategyKind, ctx.EndReason, ctx.FightStopwatch.ElapsedMilliseconds, ctx.RecoverElapsedMs);
+            Logger.LogDebug("{StrategyKind} 战斗结束 原因={Reason} totalMs={TotalMs} strategyStopMs={StopMs} recoverMs={RecoverMs} ESC={Esc} 探测轮数={Rounds} PreHidden={Hidden} VanishHit={Vanish} DiamondHit={Diamond} FallbackHit={Fallback} BurstFiltered={Burst} ReviveHandled={Revive} SkippedCheck={Skipped} PreHiddenDiamondHit={PreDiamond} WaveReenter={Reenter}",
+                ctx.StrategyKind, ctx.EndReason, ctx.FightStopwatch.ElapsedMilliseconds, stopMs, ctx.RecoverElapsedMs,
+                ctx.UsedEscFallback, ctx.ProbeRounds, ctx.PreHiddenCount, ctx.VanishHitCount, ctx.DiamondHitCount,
+                ctx.FallbackHitCount, ctx.BurstFilteredCount, ctx.ReviveHandledCount, ctx.SkippedCheckCount,
+                ctx.PreHiddenDiamondHitCount, ctx.WaveReenterCount);
+        }
     }
 }

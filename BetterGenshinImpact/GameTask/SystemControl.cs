@@ -232,6 +232,29 @@ public class SystemControl
         return sb.ToString();
     }
 
+    /// <summary>
+    /// 用 PROCESS_QUERY_LIMITED_INFORMATION 读取进程的 exe 完整路径，失败返回 null
+    /// </summary>
+    public static string? GetProcessImagePath(int pid)
+    {
+        try
+        {
+            using var hProcess = Kernel32.OpenProcess(new ACCESS_MASK(Kernel32.ProcessAccess.PROCESS_QUERY_LIMITED_INFORMATION), false, (uint)pid);
+            if (hProcess.IsInvalid)
+            {
+                return null;
+            }
+
+            var path = new StringBuilder(1024);
+            var size = (uint)path.Capacity;
+            return Kernel32.QueryFullProcessImageName(hProcess, 0, path, ref size) ? path.ToString() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public static async Task<nint> StartFromLocalAsync(string path)
     {
         if (!File.Exists(path))
@@ -242,9 +265,7 @@ public class SystemControl
 
         var cfg = TaskContext.Instance().Config.GenshinStartConfig;
         var workdir = Path.GetDirectoryName(path) ?? "";
-        var arg = BuildGenshinStartArguments(
-            cfg.GenshinStartArgs,
-            InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
+        var arg = GetGenshinStartArguments();
 
         if (cfg.StartGameWithCmd)
         {
@@ -282,6 +303,16 @@ public class SystemControl
         }
 
         return FindGenshinImpactHandle();
+    }
+
+    /// <summary>
+    /// 本次启动游戏实际使用的启动参数（子会话会强制覆盖分辨率相关参数）
+    /// </summary>
+    public static string GetGenshinStartArguments()
+    {
+        return BuildGenshinStartArguments(
+            TaskContext.Instance().Config.GenshinStartConfig.GenshinStartArgs,
+            InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession);
     }
 
     internal static string BuildGenshinStartArguments(string? configuredArguments, bool isChildSession)

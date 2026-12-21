@@ -1622,6 +1622,23 @@
                                                   SmallChange="100"
                                                   SpinButtonPlacementMode="Hidden" />
                                 </Grid>
+                                <Grid Margin="16,0,16,16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <ui:TextBlock FontTypography="Body"
+                                                      Text="{i18n:T 输出详细检测日志}"
+                                                      TextWrapping="Wrap" />
+                                        <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                      Text="{i18n:T 开启后在主面板输出每轮探测、开战阻断、菱形命中与分波复核详情；关闭时仅输出 1~2 行结束摘要。}"
+                                                      TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch Grid.Column="1"
+                                                     Margin="0,0,36,0"
+                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndVerboseLog, Mode=TwoWay}" />
+                                </Grid>
                                 </StackPanel>
                                 <StackPanel Visibility="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                                     <Grid Margin="16">

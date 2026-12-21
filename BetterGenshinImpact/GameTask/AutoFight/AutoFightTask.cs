@@ -146,6 +146,7 @@ public class AutoFightTask : ISoloTask
         public readonly int AsyncDetectDelayMs;
         public readonly int AsyncDetectIntervalMs;
         public readonly int WaveRecheckMs;
+        public readonly bool AsyncFightEndVerboseLog;
         public int DelayTime = 1500;
         public int DetectDelayTime = 450;
         public Dictionary<string, int> DelayTimes = new();
@@ -168,6 +169,7 @@ public class AutoFightTask : ISoloTask
             AsyncFightEndDetectEnabled = finishDetectConfig.AsyncFightEndDetectEnabled;
             AsyncDetectDelayMs = Math.Clamp(finishDetectConfig.AsyncDetectDelayMs, 30, 250);
             WaveRecheckMs = Math.Clamp(finishDetectConfig.WaveRecheckMs, 0, 3000);
+            AsyncFightEndVerboseLog = finishDetectConfig.AsyncFightEndVerboseLog;
             AsyncDetectIntervalMs = Math.Max(Math.Clamp(finishDetectConfig.AsyncDetectIntervalMs, 40, 500), AsyncDetectDelayMs + 20);
             FastCheckEnabled = finishDetectConfig.FastCheckEnabled;
             CheckAfterSwitchAvatar = finishDetectConfig.CheckAfterSwitchAvatar;

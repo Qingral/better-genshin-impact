@@ -124,6 +124,12 @@ public partial class AutoFightConfig : ObservableObject
         private int _waveRecheckMs = 500;
 
         /// <summary>
+        /// 异步战斗结束检测输出详细日志（默认关闭，仅输出 1~2 行结果摘要）
+        /// </summary>
+        [ObservableProperty]
+        private bool _asyncFightEndVerboseLog = false;
+
+        /// <summary>
         /// 派蒙辅助检测：按L后当派蒙头像可见时提前跳出战斗结束检测
         /// </summary>
         [ObservableProperty]

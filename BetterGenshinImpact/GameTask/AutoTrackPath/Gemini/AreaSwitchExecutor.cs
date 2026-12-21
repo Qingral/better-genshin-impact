@@ -50,6 +50,7 @@ internal sealed class AreaSwitchExecutor
     private readonly CancellationToken _ct;
     private readonly GeminiDelayProfile _delays;
     private readonly Rect _captureRect;
+    private readonly bool _verboseLog;
 
     public AreaSwitchExecutor(
         GeminiDelayProfile delays,
@@ -57,7 +58,8 @@ internal sealed class AreaSwitchExecutor
         SwitchAreaRegionAssets switchAssets,
         CultureInfo cultureInfo,
         ILogger logger,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool verboseLog = false)
     {
         _assets = assets;
         _switchAssets = switchAssets;
@@ -66,6 +68,13 @@ internal sealed class AreaSwitchExecutor
         _ct = ct;
         _delays = delays;
         _captureRect = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
+        _verboseLog = verboseLog;
+    }
+
+    private void LogVerbose(string message, params object?[] args)
+    {
+        if (_verboseLog) _logger.LogInformation(message, args);
+        else _logger.LogDebug(message, args);
     }
 
     public async Task<AreaSwitchResult> SwitchAreaAsync(
@@ -84,7 +93,7 @@ internal sealed class AreaSwitchExecutor
         if (hit.Springboard is Rect mondstadt)
         {
             usedMondstadtSpringboard = true;
-            _logger.LogInformation("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
+            LogVerbose("[GeminiSwitch] 霜月已选中，经蒙德重置地图中心");
             long springboardTick = await ClickDrawerAreaAsync(mondstadt, hit.Width, hit.Height, requireDrawerClosed: true);
             await EnsurePostSwitchReadyAsync(new AreaSwitchResult(0, springboardTick, AreaSwitchKind.IndependentToTeyvat),
                 _delays.CrossMapDirectClickOrLocateReadyAfterClickMs);
@@ -93,9 +102,9 @@ internal sealed class AreaSwitchExecutor
             hit = await FindDrawerAreaAsync(areaName, resetSelectedMoonCanon: false);
         }
 
-        _logger.LogInformation(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
+        LogVerbose(hit.UsedOcr ? "切换区域（OCR）：{Country}" : "切换区域（模板匹配）：{Country}", areaName);
         long clickDownTick = await ClickDrawerAreaAsync(hit.Rect, hit.Width, hit.Height);
-        _logger.LogInformation("切换到区域：{Country}", areaName);
+        LogVerbose("切换到区域：{Country}", areaName);
 
         if (switchKind == AreaSwitchKind.TeyvatSameMap)
         {
@@ -306,7 +315,7 @@ internal sealed class AreaSwitchExecutor
 
             if (!hudReady || !areaReady)
             {
-                _logger.LogInformation(
+                LogVerbose(
                     "[GeminiSwitch] 检测到霜月未稳定就绪（第 {Poll}/{Total} 次, hud={Hud}），等待首次切换长加载动画结束",
                     i + 1, entryConfirmPolls, hudReady);
                 await WaitForMoonCanonAnimationEndAsync(sawHudHidden: !hudReady);
