@@ -178,3 +178,144 @@ jobs:
           body_path: release_body.md
           files: |
             BetterGI_v${{ env.APP_VERSION }}.7z
+
+      - name: Sync 7z release to CNB
+        shell: pwsh
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_REPO: ${{ secrets.CNB_REPO }}
+          IS_PRERELEASE: ${{ inputs.prerelease || false }}
+          SOURCE_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+          $token = "$env:CNB_TOKEN".Trim()
+          $repo = "$env:CNB_REPO".Trim().Trim('/')
+          if ($repo.EndsWith('.git')) { $repo = $repo.Substring(0, $repo.Length - 4) }
+          if (-not $token -or -not $repo) {
+            Write-Host "未配置 CNB_TOKEN 或 CNB_REPO，跳过 CNB 同步。"
+            exit 0
+          }
+
+          $tag = "$env:RELEASE_TAG".Trim()
+          $ver = "$env:APP_VERSION".Trim()
+          $zipName = "BetterGI_v${ver}.7z"
+          if (-not (Test-Path $zipName)) {
+            throw "未找到待上传安装包：$zipName"
+          }
+          $zipItem = Get-Item $zipName
+          $fileSize = [int64]$zipItem.Length
+          $body = if (Test-Path "release_body.md") {
+            Get-Content -Path "release_body.md" -Raw -Encoding UTF8
+          } else {
+            ""
+          }
+          $isPre = ($env:IS_PRERELEASE -eq 'true')
+          $makeLatest = if ($isPre) { 'false' } else { 'true' }
+          $releaseName = "BetterGI v${ver}"
+
+          # 1. 在 CNB 空壳仓上同步同名 Tag（不推送 BetterGI 源码）
+          $stubDir = Join-Path $PWD "cnb_stub"
+          if (Test-Path $stubDir) { Remove-Item -Recurse -Force $stubDir }
+          $basicAuth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("cnb:$token"))
+          $authArg = "http.extraHeader=Authorization: Basic $basicAuth"
+
+          git -c $authArg clone --depth 1 "https://cnb.cool/$repo.git" $stubDir
+          if ($LASTEXITCODE -ne 0) { throw "克隆 CNB 仓库失败：$repo" }
+
+          Push-Location $stubDir
+          try {
+            git rev-parse --verify HEAD *> $null
+            if ($LASTEXITCODE -ne 0) {
+              git config user.name "91wt"
+              git config user.email "91wt@users.noreply.github.com"
+              @"
+          # BetterGI 改版国内下载镜像
+
+          本仓库仅用于托管 BetterGI 改版的 ``.7z`` 安装包与发布说明，方便国内高速下载，不包含源码。
+
+          源码与完整更新记录请访问：$env:SOURCE_REPO_URL
+          "@ | Set-Content -Path "README.md" -Encoding UTF8
+              git add README.md
+              git commit -m "chore: 初始化镜像仓库说明"
+              if ($LASTEXITCODE -ne 0) { throw "初始化 CNB 仓库提交失败" }
+              git branch -M main
+              git -c $authArg push -u origin main
+              if ($LASTEXITCODE -ne 0) { throw "推送 CNB 默认分支失败" }
+            }
+
+            git tag -f "$tag"
+            if ($LASTEXITCODE -ne 0) { throw "创建本地 CNB Tag 失败：$tag" }
+            git -c $authArg push --force origin "refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) { throw "推送 CNB Tag 失败：$tag" }
+          } finally {
+            Pop-Location
+          }
+
+          # 2. 调用 CNB OpenAPI 创建或更新 Release
+          $apiBase = "https://api.cnb.cool/$repo/-/releases"
+          $headers = @{
+            Authorization = "Bearer $token"
+            Accept        = "application/vnd.cnb.api+json"
+          }
+          $encodedTag = [Uri]::EscapeDataString($tag)
+          $releaseId = $null
+          try {
+            $existing = Invoke-RestMethod -Method Get -Uri "$apiBase/tags/$encodedTag" -Headers $headers
+            $releaseId = $existing.id
+          } catch {
+            $statusCode = $null
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+              $statusCode = [int]$_.Exception.Response.StatusCode
+            }
+            if ($statusCode -ne 404) {
+              throw "查询 CNB Release 失败（HTTP $statusCode）：$($_.Exception.Message)"
+            }
+          }
+
+          if ($releaseId) {
+            $patchPayload = @{
+              name        = $releaseName
+              body        = $body
+              prerelease  = $isPre
+              make_latest = $makeLatest
+            } | ConvertTo-Json -Depth 4
+            $patchBytes = [Text.Encoding]::UTF8.GetBytes($patchPayload)
+            $null = Invoke-RestMethod -Method Patch -Uri "$apiBase/$releaseId" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $patchBytes
+          } else {
+            $createPayload = @{
+              tag_name    = $tag
+              name        = $releaseName
+              body        = $body
+              draft       = $false
+              prerelease  = $isPre
+              make_latest = $makeLatest
+            } | ConvertTo-Json -Depth 4
+            $createBytes = [Text.Encoding]::UTF8.GetBytes($createPayload)
+            $created = Invoke-RestMethod -Method Post -Uri $apiBase -Headers $headers -ContentType "application/json; charset=utf-8" -Body $createBytes
+            $releaseId = $created.id
+          }
+          if (-not $releaseId) { throw "未获取到 CNB Release ID" }
+
+          # 3. 申请直传地址并上传 .7z 安装包（不打印 upload_url）
+          $uploadReqPayload = @{
+            asset_name = $zipName
+            size       = $fileSize
+            overwrite  = $true
+          } | ConvertTo-Json -Depth 4
+          $uploadReqBytes = [Text.Encoding]::UTF8.GetBytes($uploadReqPayload)
+          $uploadResp = Invoke-RestMethod -Method Post -Uri "$apiBase/$releaseId/asset-upload-url" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $uploadReqBytes
+          $uploadUrl = "$($uploadResp.upload_url)".Trim()
+          $verifyUrl = "$($uploadResp.verify_url)".Trim()
+          if (-not $uploadUrl -or -not $verifyUrl) {
+            throw "CNB 未返回有效的 upload_url 或 verify_url"
+          }
+
+          Write-Host "正在上传 $zipName（$fileSize 字节）到 CNB Release..."
+          curl.exe --fail --silent --show-error -X PUT -T $zipName $uploadUrl
+          if ($LASTEXITCODE -ne 0) { throw "PUT 上传 .7z 到 CNB 失败（退出码 $LASTEXITCODE）" }
+
+          # 4. 确认附件上传完成
+          $null = Invoke-RestMethod -Method Post -Uri $verifyUrl -Headers $headers
+          Write-Host "CNB Release 同步完成：https://cnb.cool/$repo/-/releases/tag/$encodedTag"
