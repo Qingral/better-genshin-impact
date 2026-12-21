@@ -4544,7 +4544,8 @@ public sealed class TpTaskGemini
         }
 
         double displayZoom = GetMaxVisibleZoomForTpPoint(mapName, targetTp.Type);
-        double secZoom = Math.Clamp(Math.Max(nearestIndistinguishableDist / 30.0, _settings.MinZoomLevel), 1.0, displayZoom);
+        // 收紧同类同名邻居的二次选点缩放上限，防止密集同名锚点（如清籁岛 140.6u 间距）被圈入同一弹窗；常规 >270u 锚点仍保持满格缩放
+        double secZoom = Math.Clamp(Math.Max(nearestIndistinguishableDist / 45.0, _settings.MinZoomLevel), 1.0, displayZoom);
         if (string.Equals(mapName, MapTypes.SeaOfBygoneEras.ToString(), StringComparison.Ordinal))
         {
             secZoom = Math.Max(secZoom, 2.0);

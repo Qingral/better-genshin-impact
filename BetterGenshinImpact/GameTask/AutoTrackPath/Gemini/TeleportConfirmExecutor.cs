@@ -826,20 +826,25 @@ internal sealed class TeleportConfirmExecutor
         ImageRegion curRegion, GiTpPosition? targetTp, int? preDownMs = null, bool requireStrongName = false,
         bool frameMayBeAnimating = false)
     {
-        (OptionCandidate? chosen, bool needsVerification) = Inspect(curRegion);
+        (OptionCandidate? chosen, bool needsVerification, bool isAmbiguousDuplicate) = Inspect(curRegion);
         if (chosen is null)
         {
             return null;
         }
 
-        if (!needsVerification && !frameMayBeAnimating)
+        if (!isAmbiguousDuplicate && !needsVerification && !frameMayBeAnimating)
         {
             return await ClickAsync(curRegion, chosen);
         }
 
         await PreciseDelayHelper.DelayAsync(_delays.OptionListRetryDelayMs, _ct);
         using var verificationFrame = TaskControl.CaptureToRectArea();
-        var (verified, _) = Inspect(verificationFrame);
+        var (verified, _, verifiedAmbiguous) = Inspect(verificationFrame);
+        if (verifiedAmbiguous)
+        {
+            throw new RetryException($"二次选点出现多个同名候选项（{verified?.Text ?? chosen.Text}），放大重试以避免误传");
+        }
+
         if (verified is null || !IsSameOptionRow(chosen.IconType, chosen.Text, chosen.IconRect.Y,
                 verified.IconType, verified.Text, verified.IconRect.Y, verificationFrame.Width / 1920.0))
         {
@@ -848,7 +853,7 @@ internal sealed class TeleportConfirmExecutor
 
         return await ClickAsync(verificationFrame, verified);
 
-        (OptionCandidate?, bool) Inspect(ImageRegion frame)
+        (OptionCandidate?, bool, bool) Inspect(ImageRegion frame)
         {
             try
             {
@@ -878,7 +883,7 @@ internal sealed class TeleportConfirmExecutor
            && string.Equals(NormalizeOptionText(firstText), NormalizeOptionText(secondText), StringComparison.Ordinal)
            && Math.Abs(firstY - secondY) <= Math.Max(1, Math.Round(6 * assetScale));
 
-    private (OptionCandidate? Candidate, bool NeedsVerification) FindMapChooseCandidate(
+    private (OptionCandidate? Candidate, bool NeedsVerification, bool IsAmbiguousDuplicate) FindMapChooseCandidate(
         ImageRegion curRegion, GiTpPosition? targetTp, bool requireStrongName)
     {
         var roi = _assets.MapChooseIconRoi;
@@ -983,15 +988,19 @@ internal sealed class TeleportConfirmExecutor
 
         if (chosen is null)
         {
-            return targetTp is null ? default : (TryFindCandidateByTargetName(curRegion, targetTp, isHdrCapture), true);
+            return targetTp is null ? default : (TryFindCandidateByTargetName(curRegion, targetTp, isHdrCapture), true, false);
         }
 
         string chosenName = NormalizeOptionText(chosen.Text);
+        bool isAmbiguousDuplicate = targetTp is not null
+                                    && !string.IsNullOrEmpty(chosenName)
+                                    && candidates.Count(row => string.Equals(row.IconType, chosen.IconType, StringComparison.Ordinal)
+                                        && IsStrongNameMatch(NormalizeOptionText(row.Text), chosenName)) > 1;
         bool needsVerification = preferredCanonicalType != chosen.IconType
                                  || chosenName != NormalizeOptionText(targetTp?.Name)
                                  || visualRows.Count(row => row.IconType == chosen.IconType) > 1
                                  || candidates.Count(row => IsStrongNameMatch(NormalizeOptionText(row.Text), chosenName)) > 1;
-        return (chosen, needsVerification);
+        return (chosen, needsVerification, isAmbiguousDuplicate);
     }
 
     private OptionCandidate? TryFindCandidateByTargetName(ImageRegion curRegion, GiTpPosition targetTp, bool isHdrCapture)
