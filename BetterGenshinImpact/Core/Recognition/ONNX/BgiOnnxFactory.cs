@@ -117,10 +117,11 @@ public sealed class BgiOnnxSessionFactory
     /// <returns>BgiYoloPredictor</returns>
     public BgiYoloPredictor CreateYoloPredictor(BgiOnnxModel model)
     {
-        // 检测模型是否走 ncnn 由设置页的用途开关决定；开启后产物缺失或创建失败直接抛错，不再静默换 ONNX。
+        // 检测模型按「逐用途开关 + 已登记内置模型」路由：脚本自定义 onnx 未承诺有 ncnn 产物，始终回落 ONNX；
+        // 已登记内置模型开启后产物缺失或创建失败直接抛错，不再静默换 ONNX。
         // 全局配置未初始化（如单元测试）时按关闭处理，SessionOptions 仍然创建并转交，脚本 API 保持可用。
         var ncnnConfig = NcnnStartup.TryGetActiveConfig();
-        if (ncnnConfig is { UseYolo: true })
+        if (ncnnConfig is { UseYolo: true } && NcnnYoloBackend.IsRegistered(model))
         {
             var ncnnSettings = NcnnBackendSettings.FromConfig(ncnnConfig);
             var ncnnPredictor = NcnnYoloBackend.Create(model, _logger, ncnnSettings);
