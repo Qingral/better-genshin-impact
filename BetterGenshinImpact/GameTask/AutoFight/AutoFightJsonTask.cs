@@ -429,9 +429,8 @@ public class AutoFightJsonTask : ISoloTask
                 }, () => RunPreActions(combatScenes, evaluator, fightCtx));
             ct.ThrowIfCancellationRequested();
             var timeOutFlag = fightCtx.EndReason == FightEndReason.Timeout;
-            if (_lastRedArrowAim)
+            if (ConsumeRedArrowReset(ref _lastRedArrowAim, RunnerContext.Instance.IsSuspend))
             {
-                _lastRedArrowAim = false;
                 InputHub.Foreground.Mouse.MiddleButtonClick();
                 await Delay(RedArrowPauseMs, ct);
             }
@@ -550,7 +549,7 @@ public class AutoFightJsonTask : ISoloTask
                 redArrowCts = CancellationTokenSource.CreateLinkedTokenSource(fightToken);
                 redArrowTask = Task.Run(() => RedArrowAimLoopAsync(redArrowCts.Token), redArrowCts.Token);
             }
-            else if (_lastRedArrowAim)
+            else if (ConsumeRedArrowReset(ref _lastRedArrowAim, RunnerContext.Instance.IsSuspend))
             {
                 // 前一个动作开启、当前未开启 → 点按一次鼠标中键回正视角
                 InputHub.Foreground.Mouse.MiddleButtonClick();
@@ -643,6 +642,29 @@ public class AutoFightJsonTask : ISoloTask
     ///   5. 每步均附带按比例向下下压，保持视角最低。
     /// 注意：方向符号需真机标定（原神视角旋转方向与图像角度符号的关系无法静态确定）。
     /// </summary>
+    // 暂停时只清除低头标志，不向暂停界面发送中键，也不把本次回正留到下一场战斗。
+    internal static bool ConsumeRedArrowReset(ref bool lowered, bool paused)
+    {
+        bool reset = lowered && !paused;
+        lowered = false;
+        return reset;
+    }
+
+    // 后台截图不能进入无参暂停等待，动作结束时只取消本次旋转。
+    internal static async Task<Mat> CaptureRedArrowAsync(Func<Mat?> capture, RunnerContext runner, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt <= 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            while (runner.IsSuspend)
+                await Task.Delay(RedArrowStepIntervalMs, ct);
+
+            if (capture() is { } image) return image;
+            if (attempt > 0) await Task.Delay(30, ct);
+        }
+        throw new Exception("尝试多次后,截图失败!");
+    }
+
     private async Task RedArrowAimLoopAsync(CancellationToken ct)
     {
         // 每度像素系数（自适应力度）：初始保守，之后按红箭头收敛效果用 EMA 逐步调节
@@ -653,7 +675,19 @@ public class AutoFightJsonTask : ISoloTask
 
         while (!ct.IsCancellationRequested)
         {
-            using (var capture = CaptureToRectArea())
+            if (RunnerContext.Instance.IsSuspend)
+            {
+                // 恢复后重新取角度，暂停期间的变化不能算作上次旋转的反馈。
+                lastAngle = null;
+                emaActual = 0;
+                await Task.Delay(RedArrowStepIntervalMs, ct);
+                continue;
+            }
+
+            var source = TaskContext.Instance().Runtime?.Capture
+                         ?? throw new InvalidOperationException("截图器未初始化!");
+            var image = await CaptureRedArrowAsync(() => CaptureGameImageNoRetry(source), RunnerContext.Instance, ct);
+            using (var capture = new CaptureContent(image, 0, 0).CaptureRectArea)
             {
                 var angles = AvatarRecognition.FindRedArrowAngles(capture);
                 if (angles.Count > 0)

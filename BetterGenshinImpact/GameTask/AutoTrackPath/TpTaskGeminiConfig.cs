@@ -89,6 +89,9 @@ public partial class TpTaskGeminiConfig : ObservableValidator
     private bool _useFastOpenMap = false;
 
     [ObservableProperty]
+    private bool _useLandmarkPositioning = true;
+
+    [ObservableProperty]
     private bool _debugProbeMode = false;
 
     [ObservableProperty]
@@ -144,6 +147,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
                 AllowDragOutsideWindow = AllowDragOutsideWindow,
                 EnableParallelMiniMapLocate = EnableParallelMiniMapLocate,
                 UseFastOpenMap = UseFastOpenMap,
+                UseLandmarkPositioning = UseLandmarkPositioning,
                 DebugProbeMode = DebugProbeMode,
                 VerboseLogEnabled = VerboseLogEnabled,
                 CostSwitchAreaMs = ClampFinite(CostSwitchAreaMs, 50.0, 5000.0, DefaultCostSwitchAreaMs),
@@ -175,6 +179,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
             AllowDragOutsideWindow = true;
             EnableParallelMiniMapLocate = true;
             UseFastOpenMap = false;
+            UseLandmarkPositioning = true;
             DebugProbeMode = false;
             VerboseLogEnabled = false;
             CostSwitchAreaMs = DefaultCostSwitchAreaMs;

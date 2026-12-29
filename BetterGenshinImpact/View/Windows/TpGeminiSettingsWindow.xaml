@@ -155,6 +155,19 @@
                         <ColumnDefinition Width="180" />
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="启用七图地标网络定位" TextWrapping="Wrap" />
+                        <TextBlock Text="优先使用传送点与七天神像图标网络快速拟合视口，未命中时自动回退背景匹配（默认开启）" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" IsChecked="{Binding UseLandmarkPositioning, Mode=TwoWay}" />
+                </Grid>
+
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="180" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
                         <TextBlock Text="记录传送性能探针日志（DebugProbeMode）" TextWrapping="Wrap" />
                         <TextBlock Text="开启后在传送结束时输出一行 [GeminiProbe] 耗时汇总日志，不写磁盘文件" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
                                    Foreground="{DynamicResource TextFillColorTertiaryBrush}" />

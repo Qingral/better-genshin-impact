@@ -59,6 +59,8 @@ public class TaskControl
     private static CancellationToken ResolveWaitToken(CancellationToken preferred)
     {
         if (preferred.CanBeCanceled) return preferred;
+        if (TaskWaitScope.CurrentToken is { CanBeCanceled: true } scopedToken)
+            return scopedToken;
         if (App.GetService<IRecoverySession>() is { IsCurrentRecoveryExecution: true } recovery)
             return recovery.CurrentRecoveryToken;
         return CancellationContext.Instance.IsCurrentTaskExecution

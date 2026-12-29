@@ -2197,6 +2197,30 @@ public sealed class TpTaskGemini
         (Point2f Center, Rect? VerifiedRect, string Source)? TryLocateStandard(double zoomForLocal)
         {
             var scene = MapManager.GetMap(mapName, _mapMatchingMethod);
+            if (_settings.UseLandmarkPositioning)
+            {
+                var swLm = Stopwatch.StartNew();
+                try
+                {
+                    using var lmFrame = TaskControl.CaptureToRectArea();
+                    using var lmScale = lmFrame.Find(_assets.MapScaleButtonRo);
+                    if (lmScale.IsExist()
+                        && TryGetBigMapZoomLevel(lmFrame) is double measuredLmZoom
+                        && GeminiLandmarks.TryLocate(lmFrame.CacheGreyMat, mapName, measuredLmZoom, out var lmCenter, out var lmRect))
+                    {
+                        updateOcclusions?.Invoke(BigMapDynamicOcclusionDetector.DetectFrame(lmFrame.SrcMat));
+                        _calibration.RecordLocalLocate(swLm.Elapsed.TotalMilliseconds);
+                        trace.Add($"Landmarks:hit({swLm.ElapsedMilliseconds}ms)");
+                        return (lmCenter, lmRect, "L2_Landmarks");
+                    }
+                    trace.Add($"Landmarks:miss({swLm.ElapsedMilliseconds}ms)");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
+                {
+                    trace.Add($"Landmarks:miss(exception,{swLm.ElapsedMilliseconds}ms)");
+                }
+            }
+
             if (mapName == nameof(MapTypes.Teyvat) && scene is SceneBaseMap teyvat && TeyvatFlannIndexCache.IsReadyFor(teyvat))
             {
                 var sw = Stopwatch.StartNew();
@@ -2403,6 +2427,16 @@ public sealed class TpTaskGemini
         long start = Stopwatch.GetTimestamp();
         try
         {
+            if (_settings.UseLandmarkPositioning)
+            {
+                using var gray = new Mat();
+                Cv2.CvtColor(frame, gray, frame.Channels() == 4 ? ColorConversionCodes.BGRA2GRAY : ColorConversionCodes.BGR2GRAY);
+                if (GeminiLandmarks.TryLocate(gray, nameof(MapTypes.Teyvat), zoom, out var lmCenter, out var lmRect)
+                    && Distance(lmCenter, prior) <= radius)
+                {
+                    return new DragLocateResult(true, lmCenter, UsedDeadReckon: false, VerifiedRect: lmRect, UsedLocal: true);
+                }
+            }
             if (MapManager.GetMap(nameof(MapTypes.Teyvat), _mapMatchingMethod) is SceneBaseMap scene)
             {
                 var (viewport, match, usedWarm, warmRejection) = BigMapRegionMatcher.TryMatchTeyvatUndergroundRectInRange(
