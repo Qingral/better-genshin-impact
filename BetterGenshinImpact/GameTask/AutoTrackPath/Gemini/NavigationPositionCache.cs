@@ -1,4 +1,5 @@
 using System;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.Helpers.Extensions;
 using CommunityToolkit.Mvvm.Messaging;
 using CommunityToolkit.Mvvm.Messaging.Messages;
@@ -13,6 +14,7 @@ internal static class NavigationPositionCache
     private static readonly object MessengerRecipient = new();
 
     private static Point2f _navImagePos;
+    private static string? _navMapName;
     private static DateTime _navTimestampUtc = DateTime.MinValue;
     private static nint _lastGameHandle;
 
@@ -38,8 +40,8 @@ internal static class NavigationPositionCache
             MessengerRecipient,
             static (_, msg) =>
             {
-                if (msg.PropertyName == "SendCurrentPosition"
-                    && msg.NewValue is Point2f pos
+                if (msg is NavigationPositionMessage { NewValue: Point2f pos } position
+                    && !string.IsNullOrWhiteSpace(position.MapName)
                     && !pos.IsEmpty()
                     && float.IsFinite(pos.X)
                     && float.IsFinite(pos.Y)
@@ -48,8 +50,15 @@ internal static class NavigationPositionCache
                 {
                     lock (NavLock)
                     {
+                        // 定位可能并发完成，迟到的旧帧不能覆盖新地图的先验。
+                        if (position.CapturedAt < _navTimestampUtc)
+                        {
+                            return;
+                        }
+
                         _navImagePos = pos;
-                        _navTimestampUtc = DateTime.UtcNow;
+                        _navMapName = position.MapName;
+                        _navTimestampUtc = position.CapturedAt;
                     }
                 }
             });
@@ -60,6 +69,7 @@ internal static class NavigationPositionCache
         lock (NavLock)
         {
             _navImagePos = default;
+            _navMapName = null;
             _navTimestampUtc = DateTime.MinValue;
         }
     }
@@ -85,17 +95,19 @@ internal static class NavigationPositionCache
             }
 
             _navImagePos = default;
+            _navMapName = null;
             _navTimestampUtc = DateTime.MinValue;
             _lastGameHandle = gameHandle;
             return true;
         }
     }
 
-    public static bool TryGetNavImagePrior(double maxAgeMs, out Point2f imagePos, out double ageMs)
+    public static bool TryGetNavImagePrior(string mapName, double maxAgeMs, out Point2f imagePos, out double ageMs)
     {
         lock (NavLock)
         {
-            if (_navTimestampUtc != DateTime.MinValue && _navImagePos.X > 0f && _navImagePos.Y > 0f)
+            if (string.Equals(mapName, _navMapName, StringComparison.Ordinal)
+                && _navTimestampUtc != DateTime.MinValue && _navImagePos.X > 0f && _navImagePos.Y > 0f)
             {
                 ageMs = (DateTime.UtcNow - _navTimestampUtc).TotalMilliseconds;
                 if (ageMs >= 0.0 && ageMs <= maxAgeMs)

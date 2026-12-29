@@ -27,6 +27,9 @@ public partial class TpTaskGeminiConfig : ObservableValidator
     public const double DefaultCostSecondarySelectMs = 595.0;
     public const int DefaultCompletionPollIntervalMilliseconds = 200;
 
+    internal object CalibrationLock { get; } = new();
+    internal int ResetVersion { get; private set; }
+
     [ObservableProperty]
     [NotifyDataErrorInfo]
     [Range(0.2, 3.0, ErrorMessage = "操作延时倍率范围：0.2 ~ 3.0")]
@@ -125,55 +128,63 @@ public partial class TpTaskGeminiConfig : ObservableValidator
 
     public TpTaskGeminiConfig CreateNormalizedSnapshot()
     {
-        var minZoom = ClampFinite(MinZoomLevel, 1.0, 6.0, DefaultMinZoomLevel);
-        var maxZoom = Math.Max(minZoom, ClampFinite(MaxZoomLevel, 1.0, 6.0, DefaultMaxZoomLevel));
-        return new TpTaskGeminiConfig
+        lock (CalibrationLock)
         {
-            OperationDelayScale = NormalizeDelayScale(OperationDelayScale),
-            RecognitionDelayScale = NormalizeDelayScale(RecognitionDelayScale),
-            MapZoomEnabled = MapZoomEnabled,
-            MinZoomLevel = minZoom,
-            MaxZoomLevel = maxZoom,
-            EnableWheelZoom = EnableWheelZoom,
-            WheelZoomMaxDelta = ClampFinite(WheelZoomMaxDelta, 0.1, 2.5, DefaultWheelZoomMaxDelta),
-            AllowDragOutsideWindow = AllowDragOutsideWindow,
-            EnableParallelMiniMapLocate = EnableParallelMiniMapLocate,
-            UseFastOpenMap = UseFastOpenMap,
-            DebugProbeMode = DebugProbeMode,
-            VerboseLogEnabled = VerboseLogEnabled,
-            CostSwitchAreaMs = ClampFinite(CostSwitchAreaMs, 50.0, 5000.0, DefaultCostSwitchAreaMs),
-            CostZoomSliderBaseMs = ClampFinite(CostZoomSliderBaseMs, 30.0, 3000.0, DefaultCostZoomSliderBaseMs),
-            CostZoomWheelBaseMs = ClampFinite(CostZoomWheelBaseMs, 20.0, 2000.0, DefaultCostZoomWheelBaseMs),
-            CostDragFixedMs = ClampFinite(CostDragFixedMs, 20.0, 3000.0, DefaultCostDragFixedMs),
-            CostDragMsPer100Px = ClampFinite(CostDragMsPer100Px, 1.0, 500.0, DefaultCostDragMsPer100Px),
-            CostLocalLocateMs = ClampFinite(CostLocalLocateMs, 5.0, 1000.0, DefaultCostLocalLocateMs),
-            CostSecondarySelectMs = CostSecondarySelectMs <= 0.0
-                ? DefaultCostSecondarySelectMs
-                : ClampFinite(CostSecondarySelectMs, 50.0, 3000.0, DefaultCostSecondarySelectMs),
-        };
+            var minZoom = ClampFinite(MinZoomLevel, 1.0, 6.0, DefaultMinZoomLevel);
+            var maxZoom = Math.Max(minZoom, ClampFinite(MaxZoomLevel, 1.0, 6.0, DefaultMaxZoomLevel));
+            return new TpTaskGeminiConfig
+            {
+                OperationDelayScale = NormalizeDelayScale(OperationDelayScale),
+                RecognitionDelayScale = NormalizeDelayScale(RecognitionDelayScale),
+                MapZoomEnabled = MapZoomEnabled,
+                MinZoomLevel = minZoom,
+                MaxZoomLevel = maxZoom,
+                EnableWheelZoom = EnableWheelZoom,
+                WheelZoomMaxDelta = ClampFinite(WheelZoomMaxDelta, 0.1, 2.5, DefaultWheelZoomMaxDelta),
+                AllowDragOutsideWindow = AllowDragOutsideWindow,
+                EnableParallelMiniMapLocate = EnableParallelMiniMapLocate,
+                UseFastOpenMap = UseFastOpenMap,
+                DebugProbeMode = DebugProbeMode,
+                VerboseLogEnabled = VerboseLogEnabled,
+                CostSwitchAreaMs = ClampFinite(CostSwitchAreaMs, 50.0, 5000.0, DefaultCostSwitchAreaMs),
+                CostZoomSliderBaseMs = ClampFinite(CostZoomSliderBaseMs, 30.0, 3000.0, DefaultCostZoomSliderBaseMs),
+                CostZoomWheelBaseMs = ClampFinite(CostZoomWheelBaseMs, 20.0, 2000.0, DefaultCostZoomWheelBaseMs),
+                CostDragFixedMs = ClampFinite(CostDragFixedMs, 20.0, 3000.0, DefaultCostDragFixedMs),
+                CostDragMsPer100Px = ClampFinite(CostDragMsPer100Px, 1.0, 500.0, DefaultCostDragMsPer100Px),
+                CostLocalLocateMs = ClampFinite(CostLocalLocateMs, 5.0, 1000.0, DefaultCostLocalLocateMs),
+                CostSecondarySelectMs = CostSecondarySelectMs <= 0.0
+                    ? DefaultCostSecondarySelectMs
+                    : ClampFinite(CostSecondarySelectMs, 50.0, 3000.0, DefaultCostSecondarySelectMs),
+                ResetVersion = ResetVersion,
+            };
+        }
     }
 
     public void ResetToDefaults()
     {
-        OperationDelayScale = DefaultDelayScale;
-        RecognitionDelayScale = DefaultDelayScale;
-        MapZoomEnabled = true;
-        MaxZoomLevel = DefaultMaxZoomLevel;
-        MinZoomLevel = DefaultMinZoomLevel;
-        EnableWheelZoom = true;
-        WheelZoomMaxDelta = DefaultWheelZoomMaxDelta;
-        AllowDragOutsideWindow = true;
-        EnableParallelMiniMapLocate = true;
-        UseFastOpenMap = false;
-        DebugProbeMode = false;
-        VerboseLogEnabled = false;
-        CostSwitchAreaMs = DefaultCostSwitchAreaMs;
-        CostZoomSliderBaseMs = DefaultCostZoomSliderBaseMs;
-        CostZoomWheelBaseMs = DefaultCostZoomWheelBaseMs;
-        CostDragFixedMs = DefaultCostDragFixedMs;
-        CostDragMsPer100Px = DefaultCostDragMsPer100Px;
-        CostLocalLocateMs = DefaultCostLocalLocateMs;
-        CostSecondarySelectMs = DefaultCostSecondarySelectMs;
+        lock (CalibrationLock)
+        {
+            ResetVersion++;
+            OperationDelayScale = DefaultDelayScale;
+            RecognitionDelayScale = DefaultDelayScale;
+            MapZoomEnabled = true;
+            MaxZoomLevel = DefaultMaxZoomLevel;
+            MinZoomLevel = DefaultMinZoomLevel;
+            EnableWheelZoom = true;
+            WheelZoomMaxDelta = DefaultWheelZoomMaxDelta;
+            AllowDragOutsideWindow = true;
+            EnableParallelMiniMapLocate = true;
+            UseFastOpenMap = false;
+            DebugProbeMode = false;
+            VerboseLogEnabled = false;
+            CostSwitchAreaMs = DefaultCostSwitchAreaMs;
+            CostZoomSliderBaseMs = DefaultCostZoomSliderBaseMs;
+            CostZoomWheelBaseMs = DefaultCostZoomWheelBaseMs;
+            CostDragFixedMs = DefaultCostDragFixedMs;
+            CostDragMsPer100Px = DefaultCostDragMsPer100Px;
+            CostLocalLocateMs = DefaultCostLocalLocateMs;
+            CostSecondarySelectMs = DefaultCostSecondarySelectMs;
+        }
     }
 
     private static double ClampFinite(double value, double min, double max, double fallback)

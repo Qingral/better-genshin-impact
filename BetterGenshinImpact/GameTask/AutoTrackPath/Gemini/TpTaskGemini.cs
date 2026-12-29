@@ -81,9 +81,11 @@ public sealed class TpTaskGemini
     private static IReadOnlyList<SpecialAdjacentTpPoint>? _userSpecialListCache;
     private static bool _userSpecialListLoaded;
 
-        private readonly AllConfig _config;
+    private readonly AllConfig _config;
     private readonly TpConfig _tpConfig;
+    private readonly TpTaskGeminiConfig _calibrationConfig;
     private readonly TpTaskGeminiConfig _settings;
+    private readonly TeleportCostCalibration _calibration = new();
     private readonly ILogger _logger;
         private readonly string _dataDirectory;
     private readonly CancellationToken _ct;
@@ -122,7 +124,8 @@ public sealed class TpTaskGemini
         NavigationPositionCache.InvalidateIfRuntimeChanged(TaskContext.Instance().GameHandle);
         _config = TaskContext.Instance().Config;
         _tpConfig = _config.TpConfig;
-        _settings = _config.TpTaskGeminiConfig.CreateNormalizedSnapshot();
+        _calibrationConfig = _config.TpTaskGeminiConfig;
+        _settings = _calibrationConfig.CreateNormalizedSnapshot();
         _delays = _settings.CreateDelayProfile();
         _logger = TaskControl.Logger;
         _dataDirectory = Global.Absolute("User/GeminiTeleport");
@@ -130,7 +133,8 @@ public sealed class TpTaskGemini
 
         _captureRect = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
         _zoomOutMax1080PRatio = TaskContext.Instance().SystemInfo.ZoomOutMax1080PRatio;
-        _effectiveMapScaleFactor = GeminiClickSafeZone.ResolveCalibratedMapScaleFactor(_tpConfig.MapScaleFactor);
+        // 几何投影统一使用基米实测比例，避免旧版拖图配置 2.66/2.661 影响点击落点。
+        _effectiveMapScaleFactor = GeminiClickSafeZone.CalibratedMapScaleFactor;
         _mapMatchingMethod = _config.PathingConditionConfig.MapMatchingMethod;
 
         var param = new TpTaskParam();
@@ -140,19 +144,25 @@ public sealed class TpTaskGemini
         _switchAreaAssets = SwitchAreaRegionAssets.Get(_captureRect.Width, _captureRect.Height);
         _welkinTask = new BlessingOfTheWelkinMoonTask();
 
-        _zoomExecutor = new MapZoomExecutor(_tpConfig, _settings, _delays, TryGetBigMapZoomLevel, _logger, _ct);
-        _dragExecutor = new MapDragExecutor(_effectiveMapScaleFactor, _settings, _delays, _assets, _mapMatchingMethod, _logger, _ct);
-        _areaSwitchExecutor = new AreaSwitchExecutor(_delays, _assets, _switchAreaAssets, _cultureInfo, _logger, _ct, _settings.VerboseLogEnabled);
-        _confirmExecutor = new TeleportConfirmExecutor(_config, _delays, _assets, _welkinTask, _logger, _ct);
+        _zoomExecutor = new MapZoomExecutor(_tpConfig, _settings, _delays, TryGetBigMapZoomLevel, _logger, _ct, _calibration);
+        _dragExecutor = new MapDragExecutor(_effectiveMapScaleFactor, _settings, _delays, _assets, _mapMatchingMethod, _logger, _ct, _calibration);
+        _areaSwitchExecutor = new AreaSwitchExecutor(_delays, _assets, _switchAreaAssets, _cultureInfo, _logger, _ct, _settings.VerboseLogEnabled, _calibration);
+        _confirmExecutor = new TeleportConfirmExecutor(_config, _delays, _assets, _welkinTask, _logger, _ct, _calibration);
 
         InputHub.Foreground.Mouse.LeftButtonUp();
     }
 
     #region ITpTask 公开方法
 
+    // 基米固定神像由 Tp 自行开图，避免两套地图就绪判定在动画中重复按 M；就近神像仍需先开图读中心。
+    internal static bool ShouldPreOpenMapForStatue(bool useNearestStatue) => useNearestStatue;
+
     public async Task TpToStatueOfTheSeven(bool requireLoadingScreen = false)
     {
-        await CheckInBigMapUi();
+        if (ShouldPreOpenMapForStatue(_tpConfig.IsReviveInNearestStatueOfTheSeven))
+        {
+            await CheckInBigMapUi();
+        }
 
         var country = _tpConfig.ReviveStatueOfTheSevenCountry;
         var area = _tpConfig.ReviveStatueOfTheSevenArea;
@@ -635,6 +645,7 @@ public sealed class TpTaskGemini
             _settings.DebugProbeMode,
             _logger,
             mapName);
+        _calibration.BeginAttempt(_delays);
 
         try
         {
@@ -693,12 +704,15 @@ public sealed class TpTaskGemini
                         retryTimes > 0
                             ? OpenBigMapUiUntilAppearAsync(mapName, onOpened: onOpened)
                             : OpenBigMapUiInternalAsync(1, mapName, capturePreOpenMiniMap: false, onOpened: onOpened);
-                    (currentZoom, pendingGroundSwitch, bottomRight, latestOcclusions) =
+                    bool dismissedPanel;
+                    (currentZoom, pendingGroundSwitch, bottomRight, latestOcclusions, dismissedPanel) =
                         await ReadZoomAndDetectUndergroundAsync(mapName, openMap, preOpenSnapshot, isTeyvat ? frame =>
                         {
                             initialUndergroundFrame?.Dispose();
                             initialUndergroundFrame = frame is null ? null : RetainFrame(frame);
                         } : null);
+                    // 面板可能来自别的任务或手动操作，关闭后画面中心未必是玩家坐标。
+                    alreadyInBigMap |= dismissedPanel;
                 }
                 finally
                 {
@@ -845,7 +859,8 @@ public sealed class TpTaskGemini
                         WaitMapStableOrTimeoutAsync,
                         probe,
                         knownZoomBefore: currentZoom,
-                        switchKind: AreaSwitchKind.IndependentToTeyvat);
+                        switchKind: AreaSwitchKind.IndependentToTeyvat,
+                        fixedCenterMap: hasNearest ? mapName : null);
                     _lastBigMapOpenedTick = 0;
                     lastAreaSwitch = swRes;
                     currentZoom = swRes.ZoomAfter;
@@ -877,7 +892,8 @@ public sealed class TpTaskGemini
                         probe,
                         knownZoomBefore: currentZoom,
                         switchKind: AreaSwitchKind.CrossToIndependentMap,
-                        resetIfAlreadySelected: false);
+                        resetIfAlreadySelected: false,
+                        fixedCenterMap: IndependentMapSwitchCenters.ContainsKey(mapName) ? mapName : null);
                     _lastBigMapOpenedTick = 0;
                     lastAreaSwitch = swRes;
                     currentZoom = await PullZoomForEdgeRecognitionAsync(swRes.ZoomAfter);
@@ -1403,6 +1419,10 @@ public sealed class TpTaskGemini
                         return null;
                     }
                 });
+            if (!_ct.IsCancellationRequested && !RunnerContext.Instance.IsSuspend && ReferenceEquals(_config.TpTaskGeminiConfig, _calibrationConfig))
+            {
+                _calibration.Publish(_calibrationConfig, _settings.ResetVersion);
+            }
             probe.CompleteAndLog(success: true);
             return (x, y);
         }
@@ -2216,7 +2236,7 @@ public sealed class TpTaskGemini
         {
             // L2a：新鲜导航先验（<= 5000ms）作局部搜索
             if (!skipNavPrior
-                && NavigationPositionCache.TryGetNavImagePrior(5_000, out var navImg, out _)
+                && NavigationPositionCache.TryGetNavImagePrior(mapName, 5_000, out var navImg, out _)
                 && scene is SceneBaseMap sbNav)
             {
                 var navGenshin = sbNav.ConvertImageCoordinatesToGenshinMapCoordinates(navImg);
@@ -2227,6 +2247,7 @@ public sealed class TpTaskGemini
                         updateOcclusions: updateOcclusions, frame: frame, queryCache: queries);
                     if (pNav is Point2f hitNav)
                     {
+                        _calibration.RecordLocalLocate(sw.Elapsed.TotalMilliseconds);
                         trace.Add($"NavPrior:hit({sw.ElapsedMilliseconds}ms)");
                         return (hitNav, navRect, "L2_BigMapLocal_NavPrior");
                     }
@@ -2242,6 +2263,7 @@ public sealed class TpTaskGemini
                 if (TryLocateCenterLocal(mapName, areaCenter, areaPriorRadius, zoomForLocal, out var areaRect, out string areaReason,
                         updateOcclusions: updateOcclusions, frame: frame, queryCache: queries, allowOneNnFallback: frame is not null) is Point2f hitArea)
                 {
+                    _calibration.RecordLocalLocate(sw.Elapsed.TotalMilliseconds);
                     trace.Add($"AreaPrior(r={areaPriorRadius:0}):hit({sw.ElapsedMilliseconds}ms)");
                     return (hitArea, areaRect, "L2_BigMapLocal_AreaPrior");
                 }
@@ -2260,6 +2282,7 @@ public sealed class TpTaskGemini
                 updateOcclusions: updateOcclusions, frame: frame, queryCache: queries, allowOneNnFallback: frame is not null);
             if (pTarget is Point2f hitTarget)
             {
+                _calibration.RecordLocalLocate(swTarget.Elapsed.TotalMilliseconds);
                 trace.Add($"Target(r=500):hit({swTarget.ElapsedMilliseconds}ms)");
                 return (hitTarget, targetRect, "L2_BigMapLocal_Target");
             }
@@ -2715,6 +2738,12 @@ public sealed class TpTaskGemini
                     verifiedRect = ToGenshinRect(sb, rect, isTeyvat);
                 }
 
+                if (includeRect && verifiedRect is null)
+                {
+                    failReason = "unverifiedViewport";
+                    return null;
+                }
+
                 return gp;
             }
 
@@ -2779,7 +2808,13 @@ public sealed class TpTaskGemini
                 p = scene.GetBigMapPosition(ra.CacheGreyMat);
             }
 
-            return ConvertFullPosition(mapName, currentZoom, scene, ra, (p, rect), out verifiedRect);
+            var center = ConvertFullPosition(mapName, currentZoom, scene, ra, (p, rect), out verifiedRect);
+            if (includeRect && verifiedRect is null && scene is not SeaOfBygoneErasMap)
+            {
+                return null;
+            }
+
+            return center;
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not NormalEndException)
         {
@@ -3159,11 +3194,18 @@ public sealed class TpTaskGemini
             }
         }
 
+        await DismissMapOverlayAsync();
+    }
+
+    private Task DismissMapOverlayAsync(Action<ImageRegion>? onDismissed = null)
+    {
+        _ct.ThrowIfCancellationRequested();
         InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE);
-        await _confirmExecutor.WaitForMapOverlayDismissalAsync(
+        return _confirmExecutor.WaitForMapOverlayDismissalAsync(
             100,
             Math.Max(_delays.PopupDismissAfterEscDelayMs + 150, 400),
-            checkTeleportButton: true);
+            checkTeleportButton: true,
+            onDismissed: onDismissed);
     }
 
     private bool IsCurrentlyInBigMapUi()
@@ -3279,6 +3321,42 @@ public sealed class TpTaskGemini
         diagnostics.RecordPress(Stopwatch.GetTimestamp());
     }
 
+    internal enum InitialMapState { Closed, Ready, SliderTimeout }
+
+    internal static async Task<InitialMapState> ResolveInitialMapAsync(
+        bool sliderReady, bool mapVisible, Func<Task<bool>> waitForSlider)
+    {
+        if (sliderReady) return InitialMapState.Ready;
+        if (!mapVisible) return InitialMapState.Closed;
+
+        // 旧开图流程可能刚看到设置按钮就返回，此时再按 M 会把已经打开的地图关闭。
+        return await waitForSlider() ? InitialMapState.Ready : InitialMapState.SliderTimeout;
+    }
+
+    private async Task<InitialMapState> InspectInitialMapAsync(
+        int renderToleranceMs, Action<ImageRegion, double?>? onOpened, BigMapOpenDiagnostics diagnostics)
+    {
+        bool sliderReady;
+        bool mapVisible;
+        using (var frame = TaskControl.CaptureToRectArea())
+        {
+            sliderReady = TryInspectOpenedMapFrame(frame, onOpened, diagnostics);
+            using var settings = !sliderReady && GeminiVision.HasPixels(frame)
+                ? frame.Find(RecognitionAssets.Get("QuickTeleport", "MapSettingsButton", frame)) : null;
+            mapVisible = sliderReady || settings?.IsExist() == true;
+            diagnostics.InspectInitialFrame(mapVisible);
+        }
+
+        var state = await ResolveInitialMapAsync(sliderReady, mapVisible,
+            () => WaitForBigMapUiOrTimeoutAsync(renderToleranceMs, onOpened, diagnostics));
+        if (!sliderReady && state == InitialMapState.Ready)
+        {
+            _lastBigMapOpenedTick = Stopwatch.GetTimestamp();
+        }
+
+        return state;
+    }
+
     private async Task<bool> TryToOpenBigMapUiAsync(
         int retryCount, string? mapName, BigMapOpenDiagnostics diagnostics, Action<ImageRegion, double?>? onOpened)
     {
@@ -3286,18 +3364,17 @@ public sealed class TpTaskGemini
         int swallowProbeMs = _delays.SwallowProbeMs;
         int confirmWindowMs = Math.Clamp(swallowProbeMs, 220, 320);
 
-        bool initiallyInBigMap;
-        using (var ra1 = TaskControl.CaptureToRectArea())
+        int renderToleranceMs = _delays.GetBigMapRenderToleranceMs(retryCount) + GetExtraBigMapRenderMs(mapName);
+        var initial = await InspectInitialMapAsync(renderToleranceMs, onOpened, diagnostics);
+        if (initial == InitialMapState.SliderTimeout)
         {
-            initiallyInBigMap = diagnostics.InspectInitialFrame(TryInspectOpenedMapFrame(ra1, onOpened, diagnostics));
+            return false;
         }
 
-        if (initiallyInBigMap && await ConfirmOpenedMapIfNeededAsync())
+        if (initial == InitialMapState.Ready && await ConfirmOpenedMapIfNeededAsync())
         {
             return true;
         }
-
-        int renderToleranceMs = _delays.GetBigMapRenderToleranceMs(retryCount) + GetExtraBigMapRenderMs(mapName);
 
         async Task<bool> ConfirmOpenedMapIfNeededAsync() =>
             !diagnostics.NeedsConfirm || await diagnostics.TimeConfirmationAsync(
@@ -3557,13 +3634,17 @@ public sealed class TpTaskGemini
     {
         _ct.ThrowIfCancellationRequested();
         var diagnostics = new BigMapOpenDiagnostics(_settings.UseFastOpenMap);
-        using (var raInit = TaskControl.CaptureToRectArea())
+        int renderWaitMs = _delays.RetryOpenRenderWaitMs + GetExtraBigMapRenderMs(mapName);
+        var initial = await InspectInitialMapAsync(renderWaitMs, onOpened, diagnostics);
+        if (initial == InitialMapState.SliderTimeout)
         {
-            if (diagnostics.InspectInitialFrame(TryInspectOpenedMapFrame(raInit, onOpened, diagnostics)))
-            {
-                diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled);
-                return;
-            }
+            throw new RetryException("大地图已打开，但等待缩放滑块超时");
+        }
+
+        if (initial == InitialMapState.Ready)
+        {
+            diagnostics.Log(_logger, _ct, _settings.VerboseLogEnabled);
+            return;
         }
 
         _ct.ThrowIfCancellationRequested();
@@ -3578,7 +3659,6 @@ public sealed class TpTaskGemini
 
         int swallowProbeMs = _delays.SwallowProbeMs;
         int confirmWindowMs = Math.Clamp(swallowProbeMs, 220, 320);
-        int renderWaitMs = _delays.RetryOpenRenderWaitMs + GetExtraBigMapRenderMs(mapName);
         int unknownTryMapDelayMs = _delays.UnknownUiTryMapDelayMs;
         int unknownEscDelayMs = _delays.UnknownUiEscDelayMs;
         double scale = TaskContext.Instance().SystemInfo.ScaleTo1080PRatio;
@@ -3836,11 +3916,7 @@ public sealed class TpTaskGemini
         public bool AcceptedFrame { get; set; }
         public bool NeedsConfirm => _sinceLastPressMs is double elapsedMs && NeedsMultiPressConfirm(PressCount, elapsedMs);
 
-        public bool InspectInitialFrame(bool inBigMap)
-        {
-            _alreadyOpen ??= inBigMap;
-            return inBigMap;
-        }
+        public void InspectInitialFrame(bool inBigMap) => _alreadyOpen ??= inBigMap;
 
         public void RecordPress(long tick)
         {
@@ -3980,7 +4056,7 @@ public sealed class TpTaskGemini
                    && !string.Equals(bottomRight.MapName, targetMapName, StringComparison.Ordinal)));
 
     private async Task<(double Zoom, bool PendingGroundSwitch,
-        BottomRightAreaResult BottomRightArea, DynamicBigMapOcclusions? InitialOcclusions)>
+        BottomRightAreaResult BottomRightArea, DynamicBigMapOcclusions? InitialOcclusions, bool DismissedPanel)>
         ReadZoomAndDetectUndergroundAsync(
             string? mapName,
             Func<Action<ImageRegion, double?>, Task>? openMap,
@@ -3993,9 +4069,17 @@ public sealed class TpTaskGemini
         DynamicBigMapOcclusions? initialOcclusions = null;
         bool inBigMap = false;
         bool justOpened = openMap is not null;
+        bool hasPanel = false;
 
         void InspectFrame(ImageRegion frame, double? measuredZoom)
         {
+            inBigMap = true;
+            hasPanel = _assets.HasOpenPanel(frame);
+            if (hasPanel)
+            {
+                return;
+            }
+
             initialOcclusions = BigMapDynamicOcclusionDetector.DetectFrame(frame.SrcMat);
             bottomRight = BigMapBottomRightAreaReader.TryRead(frame, _cultureInfo, _logger);
             bool crossMap = WillForceCrossMapSwitch(bottomRight, mapName);
@@ -4004,7 +4088,6 @@ public sealed class TpTaskGemini
                 && bottomRight.PriorCenter is not null && bottomRight.PriorRadius > 0
                 ? frame.SrcMat : null);
             zoom = measuredZoom;
-            inBigMap = true;
         }
 
         if (preOpenSnapshot is PreOpenMapSnapshot snap)
@@ -4043,14 +4126,25 @@ public sealed class TpTaskGemini
             }
         }
 
-        if (ShouldResampleOpenedMap(justOpened, _cultureInfo, bottomRight.Kind, layerUndetermined: false))
+        if (!hasPanel && ShouldResampleOpenedMap(justOpened, _cultureInfo, bottomRight.Kind, layerUndetermined: false))
         {
             await EnsureBigMapInputReadyAsync();
             using var readyFrame = TaskControl.CaptureToRectArea();
             TryInspectOpenedMapFrame(readyFrame, InspectFrame);
         }
 
-        return (zoom ?? ReadCurrentZoomLevel(), pendingGroundSwitch, bottomRight, initialOcclusions);
+        bool dismissedPanel = hasPanel;
+        if (hasPanel)
+        {
+            _logger.LogDebug("[GeminiOpen] 大地图已有详情面板，关闭后重新读取缩放和地区");
+            await DismissMapOverlayAsync(frame => InspectFrame(frame, TryGetBigMapZoomLevel(frame)));
+            if (hasPanel)
+            {
+                throw new RetryException("大地图原有面板未关闭或地图已退出，不能继续选点");
+            }
+        }
+
+        return (zoom ?? ReadCurrentZoomLevel(), pendingGroundSwitch, bottomRight, initialOcclusions, dismissedPanel);
     }
 
     internal static bool ShouldResampleOpenedMap(

@@ -52,7 +52,7 @@ internal static class MiniMapParallelLocator
         try
         {
             NavigationPositionCache.InvalidateIfRuntimeChanged(TaskContext.Instance().GameHandle);
-            if (!NavigationPositionCache.TryGetNavImagePrior(NavPriorMaxAgeMs, out navImg, out navAgeMs))
+            if (!NavigationPositionCache.TryGetNavImagePrior(mapName, NavPriorMaxAgeMs, out navImg, out navAgeMs))
             {
                 return null;
             }
