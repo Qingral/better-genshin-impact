@@ -111,7 +111,7 @@ public sealed class AsyncFightEndDetector(FightExecutionContext context, AutoFig
 
     public async Task RunAsync(int waveIndex = 1)
     {
-        var ct = context.FightToken;
+        var ct = context.BackgroundToken;
         var interval = config.AsyncDetectIntervalMs;
         var delay = config.AsyncDetectDelayMs;
         var block = waveIndex == 1 ? config.AsyncBlockCheckBeforeBattleSeconds : 0;

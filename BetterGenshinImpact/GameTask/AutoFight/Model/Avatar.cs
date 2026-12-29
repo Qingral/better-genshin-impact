@@ -293,17 +293,22 @@ public class Avatar
     /// <exception cref="RetryException"></exception>
     public static void TpForRecover(CancellationToken ct, RetryException retryException)
     {
+        var fightCtx = FightExecutionContext.Current.Value;
+        var tpCt = fightCtx?.ExternalToken ?? ct;
+        // 先停止后台异步战斗结束检测/解冻/索敌线程，避免与七天神像传送并发抢键鼠或误判战斗结束打断传送。
+        fightCtx?.BeginRecovery(tpCt);
+
         try
         {
             // tp 到七天神像复活。保留等待取消能力，同时避免 Wait 将原异常包装为 AggregateException。
-            new TpTask(ct).TpToStatueOfTheSeven().WaitAsync(ct).GetAwaiter().GetResult();
+            new TpTask(tpCt).TpToStatueOfTheSeven().WaitAsync(tpCt).GetAwaiter().GetResult();
             Logger.LogInformation("血量恢复完成。【设置】-【七天神像设置】可以修改回血相关配置。");
         }
         catch (NormalEndException)
         {
             throw;
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (tpCt.IsCancellationRequested)
         {
             throw;
         }

@@ -22,6 +22,10 @@ public sealed class FightExecutionContext : IDisposable
     private readonly CancellationToken _pathingToken;
     public CancellationTokenSource FightCts { get; private set; }
     public CancellationToken FightToken => FightCts.Token;
+    private CancellationTokenSource _backgroundCts;
+    public CancellationToken BackgroundToken => _backgroundCts.Token;
+    private Task? _backgroundWorkers;
+    private int _recovering;
     public DateTime FightStartTime { get; private set; } = DateTime.Now;
     public Stopwatch FightStopwatch { get; } = Stopwatch.StartNew();
 
@@ -47,6 +51,7 @@ public sealed class FightExecutionContext : IDisposable
         ExternalToken = externalToken;
         _pathingToken = pathingToken;
         FightCts = CreateFightCts();
+        _backgroundCts = CancellationTokenSource.CreateLinkedTokenSource(FightCts.Token);
     }
 
     private CancellationTokenSource CreateFightCts()
@@ -66,10 +71,38 @@ public sealed class FightExecutionContext : IDisposable
         _movementCts?.Dispose();
         _movementCts = null;
         _movements.Clear();
+        _backgroundCts.Dispose();
+        _backgroundWorkers = null;
+        Volatile.Write(ref _recovering, 0);
         FightCts.Dispose();
         _endReason = (int)FightEndReason.None;
         CancelIssuedElapsedMs = StrategyStoppedElapsedMs = RecoverElapsedMs = -1;
         FightCts = CreateFightCts();
+        _backgroundCts = CancellationTokenSource.CreateLinkedTokenSource(FightCts.Token);
+    }
+
+    internal void AttachBackgroundWorkers(Task workers) => _backgroundWorkers = workers;
+
+    /// <summary>
+    /// 进入低血量/复苏/游泳回神像恢复前，先停止所有后台检测任务（异步结束检测、解冻、持续索敌），
+    /// 防止后台任务与神像传送并发抢键鼠或误判战斗结束打断传送；同时保持 FightToken 有效以免 InputHub 拦截传送输入。
+    /// </summary>
+    internal void BeginRecovery(CancellationToken externalCt)
+    {
+        if (Interlocked.Exchange(ref _recovering, 1) == 0)
+        {
+            _backgroundCts.Cancel();
+        }
+
+        if (_backgroundWorkers is { IsCompleted: false } workers)
+        {
+            try
+            {
+                workers.WaitAsync(TimeSpan.FromMilliseconds(800), externalCt).GetAwaiter().GetResult();
+            }
+            catch (TimeoutException) { }
+            catch (OperationCanceledException) when (!externalCt.IsCancellationRequested) { }
+        }
     }
 
     // 旧寻敌允许边移动边出招。仅策略线程登记任务，退出输入作用域前统一停止。
@@ -119,6 +152,9 @@ public sealed class FightExecutionContext : IDisposable
 
     public bool TryRequestEnd(FightEndReason reason, bool cancelFight = true)
     {
+        if (reason == FightEndReason.Detected && Volatile.Read(ref _recovering) != 0)
+            return false;
+
         if (reason == FightEndReason.None || !Enum.IsDefined(reason) ||
             Interlocked.CompareExchange(ref _endReason, (int)reason, 0) != 0)
             return false;
@@ -145,6 +181,7 @@ public sealed class FightExecutionContext : IDisposable
     {
         FightStopwatch.Stop();
         _movementCts?.Dispose();
+        _backgroundCts.Dispose();
         FightCts.Dispose();
     }
 }

@@ -149,8 +149,9 @@ internal static class FightRunner
         AsyncFightEndDetector? detector, Func<Task> strategy, int waveIndex)
     {
         var token = fightCtx.FightToken;
-        using var unfreezeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var bgToken = fightCtx.BackgroundToken;
+        using var unfreezeCts = CancellationTokenSource.CreateLinkedTokenSource(bgToken);
+        using var targetingCts = CancellationTokenSource.CreateLinkedTokenSource(bgToken);
         using var timeout = new CancellationTokenSource();
         using var registration = timeout.Token.Register(() => fightCtx.TryRequestEnd(FightEndReason.Timeout));
         // 超出系统定时器范围时仍由循环内的超时判断处理。
@@ -173,6 +174,7 @@ internal static class FightRunner
             catch (Exception e) when (targetingCts.IsCancellationRequested && e is OperationCanceledException or NormalEndException) { }
             catch (Exception e) { Logger.LogError(e, "持续索敌循环异常"); }
         }) : Task.CompletedTask;
+        fightCtx.AttachBackgroundWorkers(Task.WhenAll(unfreeze, targeting, detection));
 
         try
         {
